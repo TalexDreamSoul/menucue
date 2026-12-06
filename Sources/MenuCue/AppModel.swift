@@ -101,6 +101,9 @@ final class AppModel: ObservableObject {
     let processEnergyService = ProcessEnergyService()
     /// Explicit diagnostics only: scans run after a user request and are never persisted.
     let processHealthService = ProcessHealthService()
+    /// Shared live network quality & Wi-Fi AWDL conflict state, fed by both the alert
+    /// monitor and on-demand Dashboard/Status checks.
+    let networkHealthService = NetworkHealthService()
     let notificationConfigurationService: NotificationConfigurationService
     let notificationRuntimeStore: NotificationRuntimeStore
     let notificationDeliveryDispatcher: NotificationDeliveryDispatcher
@@ -144,6 +147,7 @@ final class AppModel: ObservableObject {
             store: runtimeStore,
             dispatcher: deliveryDispatcher
         )
+        let networkHealth = self.networkHealthService
         self.notificationRuntimeStore = runtimeStore
         self.notificationConfigurationService = configurationService
         self.notificationDeliveryDispatcher = deliveryDispatcher
@@ -151,7 +155,11 @@ final class AppModel: ObservableObject {
         self.notificationRuntimeErrorMessage = notificationRuntimeErrorMessage
         self.alertMonitoringService = AlertMonitoringService(
             store: runtimeStore,
-            providers: AlertMonitoringService.liveProviders(),
+            providers: AlertMonitoringService.liveProviders(
+                onNetworkHealthSample: { [weak networkHealth] snapshot in
+                    networkHealth?.publish(snapshot)
+                }
+            ),
             timeZone: loadedSettings.anchorTimeZone
         )
         self.settingsStore = settingsStore

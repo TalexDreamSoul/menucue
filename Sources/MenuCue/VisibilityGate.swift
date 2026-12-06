@@ -65,3 +65,25 @@ final class VisibilityGate: ObservableObject {
     }
   }
 }
+
+/// Runs a periodic `TimelineView` only while its host surface is actually visible.
+///
+/// Both `NSPopover` and MenuCue's reusable settings/dashboard windows stay alive in memory
+/// after closing (`isReleasedWhenClosed = false`). Leaving an unconditional periodic
+/// `TimelineView` inside them causes SwiftUI to keep invalidating layout and rebuilding
+/// view graphs at 1 Hz in hidden windows for the lifetime of the process.
+struct PausablePeriodicTimelineView<Content: View>: View {
+  let interval: TimeInterval
+  let isActive: Bool
+  @ViewBuilder let content: (Date) -> Content
+
+  var body: some View {
+    if isActive {
+      TimelineView(.periodic(from: Date(), by: interval)) { context in
+        content(context.date)
+      }
+    } else {
+      content(Date())
+    }
+  }
+}

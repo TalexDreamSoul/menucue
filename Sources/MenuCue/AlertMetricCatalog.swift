@@ -16,6 +16,8 @@ enum AlertMetricValueKind: String, Codable, Sendable {
 
 enum AlertMetricUnit: String, Codable, Sendable {
   case fraction
+  case percent
+  case milliseconds
   case bytes
   case bytesPerSecond
   case operationsPerSecond
@@ -43,6 +45,7 @@ enum AlertMetricProviderKind: String, Codable, Hashable, Sendable {
   case memoryDetail
   case storageDetail
   case networkDetail
+  case networkHealth
   case thermal
   case battery
   case darkWake
@@ -105,6 +108,12 @@ enum AlertMetricCatalog {
       "network.interface.downloadRate", .bytesPerSecond, .interfaceName, .networkDetail, 30),
     number(
       "network.interface.uploadRate", .bytesPerSecond, .interfaceName, .networkDetail, 30),
+    number("network.gateway.latency", .milliseconds, .system, .networkHealth, 90),
+    number("network.gateway.loss", .percent, .system, .networkHealth, 90),
+    boolean("network.wifi.awdlConflict", .networkHealth, 90),
+    number("network.proxy.latency", .milliseconds, .system, .networkHealth, 90),
+    boolean("network.proxy.reachable", .networkHealth, 90),
+    number("network.probe.downloadSpeed", .bytesPerSecond, .system, .networkHealth, 90),
     number("sensor.cpu.temperature", .celsius, .system, .thermal, 30),
     number("sensor.thermal.temperature", .celsius, .thermalSensor, .thermal, 30),
     number("fan.speed", .rpm, .fanIndex, .thermal, 30),
@@ -231,6 +240,11 @@ enum AlertEnergyLevel: Int, CaseIterable, Comparable, Sendable {
     }
     if raw.contains("disk") || raw.contains("io.") {
       return .level4
+    }
+    if raw.hasPrefix("network.gateway.") || raw.hasPrefix("network.wifi.")
+      || raw.hasPrefix("network.proxy.") || raw.hasPrefix("network.probe.")
+    {
+      return .level2
     }
     if raw.contains("gpu") || raw.contains("network") || raw.contains("thermal") || raw.contains("fan") || raw.contains("temperature") {
       return .level3

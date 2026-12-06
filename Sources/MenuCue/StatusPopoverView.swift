@@ -66,7 +66,9 @@ struct StatusPopoverView: View {
   /// Publishes sideways flicks recognized by the AppKit container that hosts this view.
   @ObservedObject var swipeRelay: SwipeRelay
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ObservedObject private var popoverPresentation = PopoverPresentationState.shared
   @StateObject private var metrics = SystemMetricsService()
+  @StateObject private var keyMonitorGate = VisibilityGate()
   /// Mirrors `router.popoverTab`, and is what the transition animates against. The
   /// router carries no direction, so the local copy is what tells a tap from a swipe
   /// which way to slide.
@@ -163,31 +165,20 @@ struct StatusPopoverView: View {
     .menuCueFocusEffectDisabled()
     .onAppear {
       isPopoverFocused = true
-      if keyMonitor == nil {
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { event in
-          if event.type == .flagsChanged {
-            let cmd = event.modifierFlags.contains(.command)
-            if cmd != isCommandPressed {
-              withAnimation(.easeInOut(duration: 0.12)) {
-                isCommandPressed = cmd
-              }
-            }
-          } else if event.type == .keyDown {
-            if let chars = event.charactersIgnoringModifiers, let num = Int(chars), num >= 1, num <= tabs.count {
-              select(tabs[num - 1], direction: num - 1 >= (tabs.firstIndex(of: selectedTab) ?? 0) ? 1 : -1)
-              return nil
-            }
-          }
-          return event
+      keyMonitorGate.connect(
+        to: popoverPresentation,
+        onStart: {
+          isPopoverFocused = true
+          installKeyMonitor()
+        },
+        onStop: {
+          removeKeyMonitor()
         }
-      }
+      )
     }
     .onDisappear {
-      if let keyMonitor {
-        NSEvent.removeMonitor(keyMonitor)
-        self.keyMonitor = nil
-      }
-      isCommandPressed = false
+      keyMonitorGate.disconnect()
+      removeKeyMonitor()
     }
     .menuCueHorizontalArrowNavigation { offset in
       select(selectedTab.moving(by: offset, in: tabs), direction: offset)
@@ -218,6 +209,35 @@ struct StatusPopoverView: View {
     .environment(\.menuCueMotion, motion)
     .environment(\.timeZone, model.settings.anchorTimeZone)
     .environment(\.calendar, model.settings.anchorCalendar)
+  }
+
+  private func installKeyMonitor() {
+    guard keyMonitor == nil else { return }
+    keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { event in
+      guard PopoverPresentationState.shared.isVisible else { return event }
+      if event.type == .flagsChanged {
+        let cmd = event.modifierFlags.contains(.command)
+        if cmd != isCommandPressed {
+          withAnimation(.easeInOut(duration: 0.12)) {
+            isCommandPressed = cmd
+          }
+        }
+      } else if event.type == .keyDown {
+        if let chars = event.charactersIgnoringModifiers, let num = Int(chars), num >= 1, num <= tabs.count {
+          select(tabs[num - 1], direction: num - 1 >= (tabs.firstIndex(of: selectedTab) ?? 0) ? 1 : -1)
+          return nil
+        }
+      }
+      return event
+    }
+  }
+
+  private func removeKeyMonitor() {
+    if let keyMonitor {
+      NSEvent.removeMonitor(keyMonitor)
+      self.keyMonitor = nil
+    }
+    isCommandPressed = false
   }
 
   /// Routes every tab-bar tap through `select` so a click animates the same way a
@@ -299,11 +319,10 @@ struct StatusPopoverView: View {
   private var calendarTab: some View {
     PopoverHapticScrollView {
       VStack(spacing: PopoverMetrics.cardSpacing) {
-        // Scoped to the clock card. Wrapping the whole ScrollView in a 1 Hz
-        // TimelineView rebuilt the calendar and agenda every second, which fought
-        // with scroll momentum.
-        TimelineView(.periodic(from: Date(), by: 1)) { context in
-          clockCard(date: context.date)
+        // Scoped to the clock card and paused whenever the popover is closed so a hidden
+        // NSPopover never rebuilds SwiftUI layout at 1 Hz in the background.
+        PausablePeriodicTimelineView(interval: 1, isActive: popoverPresentation.isVisible) { date in
+          clockCard(date: date)
         }
         MonthCalendarView(
           monthDate: $visibleMonthDate,

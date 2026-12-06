@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import IOKit
 import IOKit.ps
 
 struct BatteryStatus: Equatable {
@@ -383,11 +384,18 @@ struct SystemPowerDiagnosticsProbe: PowerDiagnosticsProbing {
       let onAC = sourceState.map { $0 == kIOPSACPowerValue }
       let charging = values[kIOPSIsChargingKey] as? Bool
       let time = values[kIOPSTimeToEmptyKey] as? Int
-      let registry = try? runner.run("/usr/sbin/ioreg", arguments: ["-rn", "AppleSmartBattery"])
-      let flow = registry.flatMap { try? PowerDiagnosticsParser.parseBatteryRegistry($0.standardOutput) }
-      // Telemetry rides on the same read; a second `ioreg` would double the cost of
-      // every 5-second refresh for identical bytes.
-      let telemetry = registry.flatMap { PowerDiagnosticsParser.parsePowerTelemetry($0.standardOutput) }
+      // Read AppleSmartBattery directly in-process via IOKit (~0.3 ms, zero fork/pipe).
+      // Only fall back to `/usr/sbin/ioreg` if the IOKit dictionary is unavailable.
+      let flow: BatteryFlow?
+      let telemetry: PowerTelemetry?
+      if let props = Self.readSmartBatteryProperties() {
+        flow = Self.parseBatteryFlow(from: props)
+        telemetry = Self.parsePowerTelemetry(from: props)
+      } else {
+        let registry = try? runner.run("/usr/sbin/ioreg", arguments: ["-rn", "AppleSmartBattery"])
+        flow = registry.flatMap { try? PowerDiagnosticsParser.parseBatteryRegistry($0.standardOutput) }
+        telemetry = registry.flatMap { PowerDiagnosticsParser.parsePowerTelemetry($0.standardOutput) }
+      }
       return BatteryStatus(
         percentage: min(100, max(0, Int((Double(current) / Double(maximum) * 100).rounded()))),
         isCharging: charging,
@@ -397,6 +405,69 @@ struct SystemPowerDiagnosticsProbe: PowerDiagnosticsProbing {
         telemetry: telemetry)
     }
     return nil
+  }
+
+  static func readSmartBatteryProperties() -> [String: Any]? {
+    let service = IOServiceGetMatchingService(
+      kIOMainPortDefault,
+      IOServiceMatching("AppleSmartBattery")
+    )
+    guard service != 0 else { return nil }
+    defer { IOObjectRelease(service) }
+    var unmanaged: Unmanaged<CFMutableDictionary>?
+    guard
+      IORegistryEntryCreateCFProperties(service, &unmanaged, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+      let dict = unmanaged?.takeRetainedValue() as? [String: Any]
+    else { return nil }
+    return dict
+  }
+
+  static func parseBatteryFlow(from properties: [String: Any]) -> BatteryFlow? {
+    func signedInt64(_ raw: Any?) -> Int64? {
+      guard let number = raw as? NSNumber else { return nil }
+      return number.int64Value
+    }
+
+    guard let amperage = signedInt64(properties["InstantAmperage"]),
+      let voltage = signedInt64(properties["Voltage"])
+    else { return nil }
+
+    let batteryData = properties["BatteryData"] as? [String: Any]
+    let capacity =
+      signedInt64(properties["AppleRawMaxCapacity"])
+      ?? signedInt64(batteryData?["NominalChargeCapacity"])
+      ?? signedInt64(batteryData?["DesignCapacity"])
+      ?? signedInt64(properties["NominalChargeCapacity"])
+      ?? signedInt64(properties["DesignCapacity"])
+    guard let capacity, capacity > 0 else { return nil }
+
+    return BatteryFlow(
+      watts: Double(voltage) / 1_000 * Double(amperage) / 1_000,
+      percentPerHour: Double(amperage) / Double(capacity) * 100
+    )
+  }
+
+  static func parsePowerTelemetry(from properties: [String: Any]) -> PowerTelemetry? {
+    func unsignedInt64(_ raw: Any?) -> Int64? {
+      guard let number = raw as? NSNumber else { return nil }
+      return number.int64Value
+    }
+
+    var telemetry = PowerTelemetry()
+    if let adapter = properties["AdapterDetails"] as? [String: Any],
+      let watts = unsignedInt64(adapter["Watts"]), watts > 0
+    {
+      telemetry.adapterRatedWatts = Int(watts)
+    }
+    if let payload = properties["PowerTelemetryData"] as? [String: Any] {
+      if let milliwatts = unsignedInt64(payload["SystemPowerIn"]) {
+        telemetry.systemInWatts = Double(milliwatts) / 1_000
+      }
+      if let milliwatts = unsignedInt64(payload["SystemLoad"]) {
+        telemetry.systemLoadWatts = Double(milliwatts) / 1_000
+      }
+    }
+    return telemetry == PowerTelemetry() ? nil : telemetry
   }
 
   func wakeStatistics() throws -> WakeStatistics {

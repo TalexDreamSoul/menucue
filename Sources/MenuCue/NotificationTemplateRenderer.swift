@@ -55,6 +55,8 @@ enum AlertTemplateContextBuilder {
   static func unitText(_ unit: AlertMetricUnit?) -> String {
     switch unit {
     case .fraction: return "%"
+    case .percent: return "%"
+    case .milliseconds: return "ms"
     case .bytes: return "B"
     case .bytesPerSecond: return "B/s"
     case .operationsPerSecond: return "ops/s"
@@ -83,6 +85,7 @@ enum NotificationTemplateRenderer {
     "event.reason",
     "event.time",
     "alert.state",
+    "diagnostic.hint",
   ]
 
   static let defaultAlertTitleTemplate = "{{rule.name}}"

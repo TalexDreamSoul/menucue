@@ -5,15 +5,14 @@ import UniformTypeIdentifiers
 /// Everything that shapes the menu-bar popover: which tabs it has and in what order,
 /// how often it samples this Mac, and where the animation-quality control lives now.
 struct PanelSettingsView: View {
+  @EnvironmentObject private var router: AppRouter
   @ObservedObject var model: AppModel
   @State private var powerSource: PowerSourceState = .unknown
   /// The row a drag started on, so a drop knows what to move. SwiftUI hands the drop
   /// target the item providers, not the row the drag came from.
   @State private var draggedTab: PopoverTab?
-  // Held as state so a body pass cannot re-create the publisher — a new one each time
-  // tears down and reschedules the run loop timer.
-  @State private var powerSourceTimer = Timer.publish(every: 15, on: .main, in: .common)
-    .autoconnect()
+  @StateObject private var powerPollGate = VisibilityGate()
+  @State private var powerSourceTimer: Timer?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 24) {
@@ -24,10 +23,39 @@ struct PanelSettingsView: View {
     }
     .onAppear {
       powerSource = PowerSourceReader.current()
+      powerPollGate.connect(
+        to: router.visibility(of: .settings),
+        onStart: {
+          powerSource = PowerSourceReader.current()
+          startPowerSourceTimer()
+        },
+        onStop: {
+          stopPowerSourceTimer()
+        }
+      )
     }
-    .onReceive(powerSourceTimer) { _ in
-      powerSource = PowerSourceReader.current()
+    .onDisappear {
+      powerPollGate.disconnect()
+      stopPowerSourceTimer()
     }
+  }
+
+  private func startPowerSourceTimer() {
+    guard powerSourceTimer == nil else { return }
+    let timer = Timer(timeInterval: 15, repeats: true) { _ in
+      let current = PowerSourceReader.current()
+      if current != powerSource {
+        powerSource = current
+      }
+    }
+    timer.tolerance = 2
+    RunLoop.main.add(timer, forMode: .common)
+    powerSourceTimer = timer
+  }
+
+  private func stopPowerSourceTimer() {
+    powerSourceTimer?.invalidate()
+    powerSourceTimer = nil
   }
 
   // MARK: - Popover tabs

@@ -163,7 +163,11 @@ struct DashboardView: View {
     case .storage:
       DashboardStorageSection(metrics: metrics, dashboard: dashboard)
     case .network:
-      DashboardNetworkSection(metrics: metrics, dashboard: dashboard)
+      DashboardNetworkSection(
+        metrics: metrics,
+        dashboard: dashboard,
+        networkHealth: model.networkHealthService
+      )
     case .sensors:
       DashboardSensorsSection(metrics: metrics, dashboard: dashboard)
     case .power:

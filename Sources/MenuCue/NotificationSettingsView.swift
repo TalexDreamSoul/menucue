@@ -1154,6 +1154,8 @@ extension AlertMetricUnit {
   fileprivate var shortTitle: String {
     switch self {
     case .fraction: return "%"
+    case .percent: return "%"
+    case .milliseconds: return "ms"
     case .bytes: return "B"
     case .bytesPerSecond: return "B/s"
     case .operationsPerSecond: return "ops/s"

@@ -93,6 +93,38 @@ final class CleaningDisplayOverlayCoordinatorTests: XCTestCase {
     XCTAssertEqual(harness.created.map(\.displayID), [1])
     XCTAssertEqual(harness.coordinator.overlayCount, 0)
   }
+
+  func testHoldTrackerAdvancesResetsAndCompletesDeterministically() {
+    var tracker = CleaningHoldTracker(requiredDuration: 3.0)
+    let start = Date(timeIntervalSince1970: 1_000)
+
+    XCTAssertFalse(tracker.update(isHeld: false, at: start))
+    XCTAssertEqual(tracker.progress, 0)
+
+    XCTAssertFalse(tracker.update(isHeld: true, at: start))
+    XCTAssertEqual(tracker.progress, 0, accuracy: 0.001)
+
+    XCTAssertFalse(tracker.update(isHeld: true, at: start.addingTimeInterval(1.5)))
+    XCTAssertEqual(tracker.progress, 0.5, accuracy: 0.001)
+
+    // Releasing early must reset cleanly without completing.
+    XCTAssertFalse(tracker.update(isHeld: false, at: start.addingTimeInterval(2.0)))
+    XCTAssertEqual(tracker.progress, 0)
+
+    // Fresh continuous 3-second hold reaches 1.0 and signals completion.
+    let secondStart = start.addingTimeInterval(5.0)
+    XCTAssertFalse(tracker.update(isHeld: true, at: secondStart))
+    XCTAssertFalse(tracker.update(isHeld: true, at: secondStart.addingTimeInterval(2.9)))
+    XCTAssertTrue(tracker.update(isHeld: true, at: secondStart.addingTimeInterval(3.0)))
+    XCTAssertEqual(tracker.progress, 1.0, accuracy: 0.001)
+  }
+
+  func testCleaningSurfaceStylesCoverDarkAndLightInspectionSurfaces() {
+    XCTAssertEqual(CleaningSurfaceStyle.allCases, [.obsidian, .matte, .bright])
+    XCTAssertFalse(CleaningSurfaceStyle.obsidian.isLightSurface)
+    XCTAssertFalse(CleaningSurfaceStyle.matte.isLightSurface)
+    XCTAssertTrue(CleaningSurfaceStyle.bright.isLightSurface)
+  }
 }
 
 private final class OverlayCoordinatorHarness {

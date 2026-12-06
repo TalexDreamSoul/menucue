@@ -753,22 +753,32 @@ private struct QuickActionSystemSnapshot {
 
 enum CleaningModePolicy {
   static let durationSeconds = 10 * 60
+  static let escapeHoldDurationSeconds: TimeInterval = 3.0
+  static let exitButtonHoldSeconds: TimeInterval = 1.5
 }
 
-private final class CleaningModeController: ObservableObject {
+final class CleaningModeController: ObservableObject {
   @Published private(set) var isActive = false
   @Published private(set) var secondsRemaining = 0
   @Published private(set) var isCountdownPaused = false
+  @Published private(set) var escapeHoldProgress: Double = 0
+  @Published private(set) var surfaceStyle: CleaningSurfaceStyle = .obsidian
+  @Published private(set) var isHUDMinimized = false
   var onStateChange: (() -> Void)?
   private let accessibilityPermissionRequester: AccessibilityPermissionRequesting
   private let keyboardEventBlockerFactory: () -> any KeyboardEventBlocking
+  private let isEscapePhysicallyHeld: () -> Bool
 
   init(
     accessibilityPermissionRequester: AccessibilityPermissionRequesting,
-    keyboardEventBlockerFactory: @escaping () -> any KeyboardEventBlocking
+    keyboardEventBlockerFactory: @escaping () -> any KeyboardEventBlocking,
+    isEscapePhysicallyHeld: @escaping () -> Bool = {
+      CGEventSource.keyState(.hidSystemState, key: 53)
+    }
   ) {
     self.accessibilityPermissionRequester = accessibilityPermissionRequester
     self.keyboardEventBlockerFactory = keyboardEventBlockerFactory
+    self.isEscapePhysicallyHeld = isEscapePhysicallyHeld
   }
 
   private lazy var displayOverlays = CleaningDisplayOverlayCoordinator<NSWindow>(
@@ -789,9 +799,23 @@ private final class CleaningModeController: ObservableObject {
     }
   )
   private var countdownTimer: Timer?
+  private var escapePollTimer: Timer?
+  private var escapeHoldTracker = CleaningHoldTracker(
+    requiredDuration: CleaningModePolicy.escapeHoldDurationSeconds
+  )
   private var keyboardBlocker: (any KeyboardEventBlocking)?
   private var activityMonitor: Any?
   private var lastActivityAt: Date?
+
+  func setSurfaceStyle(_ style: CleaningSurfaceStyle) {
+    guard surfaceStyle != style else { return }
+    surfaceStyle = style
+  }
+
+  func toggleHUDMinimized() {
+    isHUDMinimized.toggle()
+  }
+
   @discardableResult
   func start() -> KeyboardEventBlockerStartResult {
     stop()
@@ -799,7 +823,10 @@ private final class CleaningModeController: ObservableObject {
     let blocker = keyboardEventBlockerFactory()
     let result = blocker.start(
       accessibilityPermissionRequester: accessibilityPermissionRequester,
-      onEscapeHeld: { [weak self] in self?.stop() }
+      onEscapeHeld: { [weak self] in
+        MenuCueHaptics.performAlignment()
+        self?.stop()
+      }
     )
     guard result == .started else { return result }
     keyboardBlocker = blocker
@@ -807,6 +834,9 @@ private final class CleaningModeController: ObservableObject {
     isActive = true
     secondsRemaining = CleaningModePolicy.durationSeconds
     isCountdownPaused = false
+    escapeHoldProgress = 0
+    isHUDMinimized = false
+    escapeHoldTracker.reset()
     lastActivityAt = Date()
     activityMonitor = NSEvent.addGlobalMonitorForEvents(
       matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
@@ -816,7 +846,7 @@ private final class CleaningModeController: ObservableObject {
     displayOverlays.start()
     NSApp.activate(ignoringOtherApps: true)
 
-    countdownTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+    let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
       guard let self else {
         timer.invalidate()
         return
@@ -829,9 +859,36 @@ private final class CleaningModeController: ObservableObject {
         stop()
       }
     }
-    if let countdownTimer {
-      RunLoop.main.add(countdownTimer, forMode: .common)
+    timer.tolerance = 0.08
+    RunLoop.main.add(timer, forMode: .common)
+    countdownTimer = timer
+
+    // Poll physical HID Esc state at 20 Hz while Cleaning Mode is active so the on-screen
+    // hold ring animates smoothly and Esc exit still works even if another IME/app event tap
+    // modifies or drops keyDown autorepeat events.
+    let pollTimer = Timer(timeInterval: 0.05, repeats: true) { [weak self] timer in
+      guard let self, self.isActive else {
+        timer.invalidate()
+        return
+      }
+      let completed = self.escapeHoldTracker.update(
+        isHeld: self.isEscapePhysicallyHeld(),
+        at: Date()
+      )
+      if abs(self.escapeHoldProgress - self.escapeHoldTracker.progress) > 0.005
+        || (self.escapeHoldTracker.progress == 0 && self.escapeHoldProgress != 0)
+      {
+        self.escapeHoldProgress = self.escapeHoldTracker.progress
+      }
+      if completed {
+        MenuCueHaptics.performAlignment()
+        self.stop()
+      }
     }
+    pollTimer.tolerance = 0.015
+    RunLoop.main.add(pollTimer, forMode: .common)
+    escapePollTimer = pollTimer
+
     onStateChange?()
     return .started
   }
@@ -844,6 +901,10 @@ private final class CleaningModeController: ObservableObject {
   func stop() {
     countdownTimer?.invalidate()
     countdownTimer = nil
+    escapePollTimer?.invalidate()
+    escapePollTimer = nil
+    escapeHoldTracker.reset()
+    escapeHoldProgress = 0
     if let activityMonitor {
       NSEvent.removeMonitor(activityMonitor)
     }
@@ -855,6 +916,7 @@ private final class CleaningModeController: ObservableObject {
     let wasActive = isActive
     isActive = false
     isCountdownPaused = false
+    isHUDMinimized = false
     secondsRemaining = 0
     if wasActive {
       onStateChange?()
@@ -868,45 +930,6 @@ private final class CleaningModeController: ObservableObject {
     window.contentView = NSHostingView(rootView: CleaningOverlayView(controller: self))
     window.makeKeyAndOrderFront(nil)
     return window
-  }
-}
-
-private struct CleaningOverlayView: View {
-  @ObservedObject var controller: CleaningModeController
-
-  var body: some View {
-    ZStack {
-      Color.black.ignoresSafeArea()
-      VStack(spacing: 16) {
-        Image(systemName: "sparkles.rectangle.stack")
-          .font(.system(size: 44, weight: .medium))
-        Text(L10n.string("Cleaning Mode"))
-          .font(.title2.weight(.semibold))
-        Text(
-          controller.isCountdownPaused
-            ? L10n.string("Wiping detected; countdown paused.")
-            : L10n.format("Exits automatically in %@", countdownText)
-        )
-        .foregroundStyle(.secondary)
-        Button(L10n.string("Exit Cleaning Mode")) {
-          controller.stop()
-        }
-        .keyboardShortcut(.cancelAction)
-        Text(L10n.string("Hold Esc or press and hold the screen for 3 seconds to exit."))
-          .font(.caption)
-          .foregroundStyle(.tertiary)
-      }
-      .foregroundStyle(.white)
-      .padding(28)
-    }
-    .simultaneousGesture(
-      LongPressGesture(minimumDuration: 3)
-        .onEnded { _ in controller.stop() }
-    )
-  }
-
-  private var countdownText: String {
-    String(format: "%02d:%02d", controller.secondsRemaining / 60, controller.secondsRemaining % 60)
   }
 }
 
@@ -983,11 +1006,13 @@ private final class KeyboardEventBlocker: KeyboardEventBlocking {
 
     let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
     if keyCode == 53 {
-      if type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-        escapeHoldTimer?.invalidate()
-        // Event tracking (a finger on the glass during wiping) leaves the default
-        // run-loop mode, where this timer would never fire and Esc could not exit.
-        let holdTimer = Timer(timeInterval: 3, repeats: false) { [weak self] _ in
+      if type == .keyDown && escapeHoldTimer == nil {
+        // Start on any Esc keyDown when idle (even if an upstream IME tap dropped the
+        // initial autorepeat == 0 event) and never reset while held.
+        let holdTimer = Timer(
+          timeInterval: CleaningModePolicy.escapeHoldDurationSeconds,
+          repeats: false
+        ) { [weak self] _ in
           self?.onEscapeHeld?()
         }
         escapeHoldTimer = holdTimer

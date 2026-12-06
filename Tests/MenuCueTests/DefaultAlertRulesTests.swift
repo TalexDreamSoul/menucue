@@ -10,10 +10,10 @@ final class DefaultAlertRulesTests: XCTestCase {
   func testFirstRunRulesAreTheReviewedConservativesAllEnabledOnTheSystemChannel() {
     let rules = DefaultAlertRules.systemNotifications()
 
-    XCTAssertEqual(rules.count, 22, "a first run starts from the comprehensive 22-rule set")
+    XCTAssertEqual(rules.count, 27, "a first run starts from the comprehensive 27-rule set including network health")
     let enabled = rules.filter(\.isEnabled)
     let disabled = rules.filter { !$0.isEnabled }
-    XCTAssertEqual(enabled.count, 17, "17 level-1 and level-2 rules ship enabled")
+    XCTAssertEqual(enabled.count, 22, "22 level-1 and level-2 rules ship enabled")
     XCTAssertEqual(disabled.count, 5, "5 higher-tier sampling rules ship disabled")
     for rule in rules {
       XCTAssertEqual(

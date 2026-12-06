@@ -59,6 +59,7 @@ final class ProcessEnergyService: ObservableObject {
     let timer = Timer(timeInterval: resolved, repeats: true) { [weak self] _ in
       self?.sampleIntoHistory()
     }
+    timer.tolerance = min(60, resolved * 0.1)
     RunLoop.main.add(timer, forMode: .common)
     backgroundTimer = timer
   }

@@ -53,6 +53,7 @@ struct OverviewTabView: View {
         onStart: {
           metrics.applySamplingSettings(model.settings.metricsSampling)
           metrics.retain()
+          model.networkHealthService.refreshIfStale()
         },
         onStop: {
           metrics.release()
@@ -82,20 +83,20 @@ struct OverviewTabView: View {
         .foregroundStyle(Color.accentColor)
       }
     } content: {
-      TimelineView(.periodic(from: Date(), by: 1)) { context in
+      PausablePeriodicTimelineView(interval: 1, isActive: popoverPresentation.isVisible) { date in
         VStack(alignment: .leading, spacing: 8) {
           HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
               HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(todayDateText(date: context.date))
+                Text(todayDateText(date: date))
                   .font(.system(size: 13, weight: .semibold))
-                Text(currentTimeText(date: context.date))
+                Text(currentTimeText(date: date))
                   .font(.system(size: 12, weight: .semibold, design: .rounded))
                   .monospacedDigit()
                   .foregroundStyle(Color.accentColor)
               }
               HStack(spacing: 6) {
-                if let lunar = todayLunarText(date: context.date) {
+                if let lunar = todayLunarText(date: date) {
                   Text(lunar)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
@@ -106,12 +107,12 @@ struct OverviewTabView: View {
               }
             }
             Spacer()
-            if let nextEvent = upcomingEvent(date: context.date) {
+            if let nextEvent = upcomingEvent(date: date) {
               VStack(alignment: .trailing, spacing: 2) {
                 Text(nextEvent.title)
                   .font(.system(size: 11, weight: .medium))
                   .lineLimit(1)
-                Text(eventTimeText(nextEvent, date: context.date))
+                Text(eventTimeText(nextEvent, date: date))
                   .font(.system(size: 9.5))
                   .foregroundStyle(.secondary)
               }
@@ -138,7 +139,7 @@ struct OverviewTabView: View {
                     Text(clock.title)
                       .font(.system(size: 10.5, weight: .medium))
                       .foregroundStyle(.secondary)
-                    Text(timeText(for: clock.timeZone, date: context.date))
+                    Text(timeText(for: clock.timeZone, date: date))
                       .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                       .monospacedDigit()
                       .foregroundStyle(.primary)
@@ -146,7 +147,7 @@ struct OverviewTabView: View {
                     let offset = relativeOffsetString(
                       from: model.settings.anchorTimeZone,
                       to: clock.timeZone,
-                      date: context.date
+                      date: date
                     )
                     Text(offset)
                       .font(.system(size: 9))
@@ -343,7 +344,11 @@ struct OverviewTabView: View {
     case .today:
       todayOverviewCard
     case .systemMetrics:
-      SystemMetricsCards(metrics: metrics, detail: detail)
+      SystemMetricsCards(
+        metrics: metrics,
+        detail: detail,
+        networkHealth: model.networkHealthService
+      )
     case .quickActions:
       quickActionsCard
     case .batteryFlow:

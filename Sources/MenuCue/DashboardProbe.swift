@@ -245,10 +245,11 @@ enum DashboardProbe {
     return foundDrive ? counters : nil
   }
 
-  /// Per-second rate from two cumulative reads, tolerating a counter reset.
+  /// Per-second rate from two cumulative reads, tolerating a 32-bit wrap or counter reset.
   static func rate(from previous: UInt64, to current: UInt64, elapsed: TimeInterval) -> Double {
-    guard elapsed > 0, current >= previous else { return 0 }
-    return Double(current - previous) / elapsed
+    guard elapsed > 0, let delta = NetworkHealthProbe.wrapSafeByteDelta(from: previous, to: current)
+    else { return 0 }
+    return Double(delta) / elapsed
   }
 
   // MARK: - Interfaces
@@ -260,6 +261,10 @@ enum DashboardProbe {
     var addresses: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&addresses) == 0, let first = addresses else { return [] }
     defer { freeifaddrs(addresses) }
+
+    // Prefer true 64-bit counters from `NET_RT_IFLIST2` (`if_data64`) so interfaces never
+    // wrap at 4.29 GiB; fall back to `getifaddrs`'s 32-bit `if_data` only if absent.
+    let counters64 = NetworkHealthProbe.interfaceByteCounters64()
 
     var order: [String] = []
     var macs: [String: String] = [:]
@@ -276,8 +281,9 @@ enum DashboardProbe {
 
       switch Int32(family) {
       case AF_LINK:
-        // Wrapping 32-bit counters — kept only so the service can difference them.
-        if let data = interface.ifa_data?.assumingMemoryBound(to: if_data.self) {
+        if let bytes64 = counters64[name] {
+          traffic[name] = bytes64
+        } else if let data = interface.ifa_data?.assumingMemoryBound(to: if_data.self) {
           traffic[name] = (UInt64(data.pointee.ifi_ibytes), UInt64(data.pointee.ifi_obytes))
         }
         if let address = interface.ifa_addr {
@@ -293,7 +299,7 @@ enum DashboardProbe {
     }
 
     return order.compactMap { name in
-      let bytes = traffic[name] ?? (0, 0)
+      let bytes = traffic[name] ?? counters64[name] ?? (0, 0)
       let info = NetworkInterfaceInfo(
         name: name,
         ipv4Address: ipv4[name],

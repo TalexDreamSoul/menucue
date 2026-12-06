@@ -93,6 +93,29 @@ final class DateCapsuleCache {
   }
 }
 
+/// Computes the coarsest safe status-bar timer cadence for the current format and carousel.
+///
+/// Waking every second when seconds are hidden and only one clock exists burns ~60x more
+/// wakeups than necessary; icon-only mode only needs periodic time-zone appearance checks.
+enum StatusBarTimerCadence {
+  static func interval(format: MenuBarFormatSettings, clockCount: Int) -> TimeInterval {
+    if format.statusItemContent == .icon {
+      return 60
+    }
+    if clockCount > 1 {
+      return 1
+    }
+    if format.mode == .structured {
+      return format.showsSeconds ? 1 : 60
+    }
+    let pattern = format.advancedTimePattern
+    if pattern.contains("s") || pattern.contains("S") {
+      return 1
+    }
+    return 60
+  }
+}
+
 final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
   private let statusItem: NSStatusItem
   private let popover: NSPopover
@@ -107,13 +130,22 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
   private var dashboardWindow: NSWindow?
   private var quickEventWindow: NSWindow?
   private var timer: Timer?
+  private var activeTimerInterval: TimeInterval = 0
+  private var lastAppearanceRefreshUptime: TimeInterval = -1_000
+  private var lastPropagatedAppearance: NSAppearance?
+  private var hasPropagatedAppearance = false
   private var settingsCancellable: AnyCancellable?
   private var syncStatusCancellable: AnyCancellable?
   private var routeCancellable: AnyCancellable?
+  private var appearanceObserver: NSObjectProtocol?
+  private var screenObserver: NSObjectProtocol?
   private var isPresentingSyncPrompt = false
   private var currentStatusClockID: String?
   private var clockSelection = StatusClockSelectionState()
   private let dateCapsuleCache = DateCapsuleCache()
+  private var dateCapsuleImageCache: [DateCapsuleKey: NSImage] = [:]
+  private var lastStatusVisualKey: StatusBarVisualKey?
+  private var lastToolTip: String?
   private lazy var clockRenderer = MenuBarClockRenderer(format: model.settings.menuBarFormat)
   private let settingsWindowDockController = SettingsWindowDockController()
   private var interactionView: StatusItemInteractionView?
@@ -124,6 +156,16 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
   static let wheelSwitchCooldown: TimeInterval = 0.16
   private let preciseGestureResetInterval: TimeInterval = 0.35
   private var displayedStatusIcon: StatusBarIcon?
+
+  private struct StatusBarVisualKey: Equatable {
+    let dateText: String?
+    let timeText: String
+    let flag: String?
+    let segmentOrder: MenuBarSegmentOrder
+    let isDark: Bool
+    let buttonIsDark: Bool
+    let backingScale: CGFloat
+  }
 
 
   @MainActor
@@ -145,12 +187,38 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     configurePowerMonitoring()
     observeSettings()
     observeRoutes()
+    observeSystemVisualChanges()
     startTimer()
     refreshClockTitle()
   }
 
   deinit {
     timer?.invalidate()
+    if let appearanceObserver {
+      DistributedNotificationCenter.default().removeObserver(appearanceObserver)
+    }
+    if let screenObserver {
+      NotificationCenter.default.removeObserver(screenObserver)
+    }
+  }
+
+  private func observeSystemVisualChanges() {
+    appearanceObserver = DistributedNotificationCenter.default().addObserver(
+      forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.lastStatusVisualKey = nil
+      self?.refreshClockTitle()
+    }
+    screenObserver = NotificationCenter.default.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.lastStatusVisualKey = nil
+      self?.refreshClockTitle()
+    }
   }
 
   private func configureStatusItem() {
@@ -261,7 +329,13 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
   private func observeSettings() {
     settingsCancellable = model.$settings.sink { [weak self] settings in
       guard let self else { return }
-      self.popover.contentSize = NSSize(width: PopoverMetrics.width, height: settings.popoverHeight)
+      let desiredSize = NSSize(width: PopoverMetrics.width, height: settings.popoverHeight)
+      if self.popover.contentSize != desiredSize {
+        self.popover.contentSize = desiredSize
+      }
+      self.reconcileTimerCadence()
+      self.hasPropagatedAppearance = false
+      self.lastStatusVisualKey = nil
       self.refreshClockTitle()
     }
     syncStatusCancellable = model.preferenceSyncService.$status
@@ -327,43 +401,110 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
   }
 
   private func startTimer() {
-    timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-      self?.refreshClockTitle()
-      self?.model.refreshTimeDrivenState()
-    }
-    if let timer {
-      RunLoop.main.add(timer, forMode: .common)
-    }
+    reconcileTimerCadence()
   }
 
-  private func refreshClockTitle(transitionOrigin: ClockTransitionOrigin = .bottom) {
+  private func reconcileTimerCadence() {
+    let desired = StatusBarTimerCadence.interval(
+      format: model.settings.menuBarFormat,
+      clockCount: model.settings.clockTimeZones.count
+    )
+    guard timer == nil || abs(activeTimerInterval - desired) > 0.01 else { return }
+    timer?.invalidate()
+    activeTimerInterval = desired
+
+    let now = Date()
+    let firstFire: Date
+    if desired >= 60 {
+      let secondsIntoMinute = now.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 60)
+      let delay = max(0.05, 60 - secondsIntoMinute + 0.02)
+      firstFire = now.addingTimeInterval(delay)
+    } else {
+      let frac = now.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+      let delay = max(0.02, 1.0 - frac + 0.01)
+      firstFire = now.addingTimeInterval(delay)
+    }
+
+    let nextTimer = Timer(fire: firstFire, interval: desired, repeats: true) { [weak self] _ in
+      guard let self else { return }
+      self.refreshClockTitle()
+      // Time-zone appearance schedules only change at 07:00 / 19:00; auditing every 15 s
+      // avoids per-second UserDefaults/Calendar overhead without losing responsiveness.
+      let uptime = ProcessInfo.processInfo.systemUptime
+      if uptime - self.lastAppearanceRefreshUptime >= 15 {
+        self.lastAppearanceRefreshUptime = uptime
+        self.model.refreshTimeDrivenState()
+      }
+    }
+    nextTimer.tolerance = desired >= 60 ? 1.0 : 0.08
+    RunLoop.main.add(nextTimer, forMode: .common)
+    timer = nextTimer
+  }
+
+  private func propagateAppearanceIfNeeded() {
     let appearance = NSApp.appearance
+    guard !hasPropagatedAppearance || lastPropagatedAppearance !== appearance else { return }
+    hasPropagatedAppearance = true
+    lastPropagatedAppearance = appearance
     Self.apply(appearance, to: popover.contentViewController)
     Self.apply(appearance, to: settingsWindow?.contentViewController)
     Self.apply(appearance, to: dashboardWindow?.contentViewController)
     Self.apply(appearance, to: quickEventWindow?.contentViewController)
+  }
+
+  private func refreshClockTitle(transitionOrigin: ClockTransitionOrigin = .bottom) {
+    propagateAppearanceIfNeeded()
     let now = Date()
     let clocks = model.settings.clockTimeZones
     let clock = currentStatusClock(at: now)
     if let button = statusItem.button {
-      button.toolTip = model.settings.menuBarFormat.statusItemContent == .icon
+      let nextToolTip = model.settings.menuBarFormat.statusItemContent == .icon
         ? L10n.string("MenuCue — click to open")
         : L10n.string("MenuCue Clock — scroll to switch clocks")
+      if lastToolTip != nextToolTip {
+        button.toolTip = nextToolTip
+        lastToolTip = nextToolTip
+      }
     }
 
     if model.settings.menuBarFormat.statusItemContent == .icon {
       applyStatusIcon(model.settings.menuBarFormat.statusItemIcon, clockID: clock.id)
     } else {
-      let attributedTitle = NSMutableAttributedString(string: " ")
-      appendClock(clock, at: now, includeLabel: clocks.count > 1, to: attributedTitle)
-      attributedTitle.append(NSAttributedString(string: " ", attributes: Self.baseTitleAttributes))
-      let shouldAnimate = currentStatusClockID != nil && currentStatusClockID != clock.id
-      applyStatusTitle(
-        attributedTitle,
-        clockID: clock.id,
-        animated: shouldAnimate,
-        transitionOrigin: transitionOrigin
+      clockRenderer.update(format: model.settings.menuBarFormat)
+      let rendering = clockRenderer.render(date: now, clock: clock)
+      let includeLabel = clocks.count > 1
+      let flag = includeLabel ? clock.flag : nil
+      let button = statusItem.button
+      let backingScale = button?.window?.backingScaleFactor
+        ?? NSScreen.main?.backingScaleFactor ?? 2
+      let buttonIsDark = button.map {
+        $0.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+      } ?? isDarkAppearanceActive
+
+      let visualKey = StatusBarVisualKey(
+        dateText: rendering.dateText,
+        timeText: rendering.timeText,
+        flag: flag,
+        segmentOrder: rendering.segmentOrder,
+        isDark: isDarkAppearanceActive,
+        buttonIsDark: buttonIsDark,
+        backingScale: backingScale
       )
+
+      let isClockSwitch = currentStatusClockID != nil && currentStatusClockID != clock.id
+      if visualKey == lastStatusVisualKey, displayedStatusIcon == nil {
+        currentStatusClockID = clock.id
+      } else {
+        let shouldAnimate = isClockSwitch && lastStatusVisualKey != nil
+        let image = renderStatusClockImage(for: visualKey, button: button)
+        applyStatusClockImage(
+          image,
+          clockID: clock.id,
+          visualKey: visualKey,
+          animated: shouldAnimate,
+          transitionOrigin: transitionOrigin
+        )
+      }
     }
 
     let buttonBounds = statusItem.button?.bounds ?? .zero
@@ -379,9 +520,15 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
       return
     }
 
+    lastStatusVisualKey = nil
+    if statusItem.length != NSStatusItem.squareLength {
+      statusItem.length = NSStatusItem.squareLength
+    }
     button.image = statusItemImage(for: icon)
     button.imagePosition = .imageOnly
-    button.attributedTitle = NSAttributedString(string: "")
+    if !button.attributedTitle.string.isEmpty {
+      button.attributedTitle = NSAttributedString(string: "")
+    }
     displayedStatusIcon = icon
     currentStatusClockID = clockID
   }
@@ -454,90 +601,184 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     ofSize: 11.5, weight: .semibold)
   private static let dateCapsuleFlagFont = NSFont.systemFont(ofSize: 9.0, weight: .regular)
 
-  private func applyStatusTitle(
-    _ attributedTitle: NSAttributedString,
+  private func applyStatusClockImage(
+    _ image: NSImage,
     clockID: String,
+    visualKey: StatusBarVisualKey,
     animated: Bool,
     transitionOrigin: ClockTransitionOrigin
   ) {
     guard let button = statusItem.button else { return }
-    if displayedStatusIcon != nil {
-      button.image = nil
-      button.imagePosition = .noImage
-      displayedStatusIcon = nil
+    displayedStatusIcon = nil
+
+    // Keeping a fixed numeric `statusItem.length` instead of `NSStatusItem.variableLength`
+    // stops AppKit from running `-[NSStatusItem _adjustLength]` + CoreAutoLayout (`NSISEngine`)
+    // on every 1 Hz tick, and blitting a pre-composited bitmap avoids CoreText +
+    // NSTextAttachment software rasterization in `_updateReplicants` on multi-display Macs.
+    let targetLength = ceil(image.size.width)
+    if abs(statusItem.length - targetLength) > 0.5 {
+      statusItem.length = targetLength
     }
-    // Assigning the title re-measures the cell and lays the button out again, so a refresh
-    // that produced the same title has to stop here. A clock switch always changes it.
-    // This comparison only holds because `DateCapsuleCache` hands back the same attributed
-    // string on a hit — see the note there before changing how capsules are vended.
-    guard animated || button.attributedTitle != attributedTitle else {
-      currentStatusClockID = clockID
-      return
+    if button.imagePosition != .imageOnly {
+      button.imagePosition = .imageOnly
     }
+    if !button.attributedTitle.string.isEmpty {
+      button.attributedTitle = NSAttributedString(string: "")
+    }
+
     let motion = MotionProfile(
       quality: model.settings.animationQuality,
       reducesMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     )
-    guard animated, motion.statusClockMotion != .none, let layer = button.layer else {
-      button.attributedTitle = attributedTitle
-      currentStatusClockID = clockID
-      return
+    if animated, motion.statusClockMotion != .none, let layer = button.layer {
+      let transition = CATransition()
+      transition.type = .push
+      transition.subtype = transitionOrigin == .bottom ? .fromBottom : .fromTop
+      transition.duration = motion.statusClockTransitionDuration
+      transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+      layer.add(transition, forKey: "statusClockSwitch")
     }
-
-    let transition = CATransition()
-    transition.type = .push
-    transition.subtype = transitionOrigin == .bottom ? .fromBottom : .fromTop
-    transition.duration = motion.statusClockTransitionDuration
-    transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-    layer.add(transition, forKey: "statusClockSwitch")
-    button.attributedTitle = attributedTitle
+    button.image = image
+    lastStatusVisualKey = visualKey
     currentStatusClockID = clockID
   }
 
-  private func appendClock(
-    _ clock: ClockTimeZone, at date: Date, includeLabel: Bool,
-    to attributedTitle: NSMutableAttributedString
-  ) {
-    clockRenderer.update(format: model.settings.menuBarFormat)
-    let rendering = clockRenderer.render(date: date, clock: clock)
+  private func cachedDateCapsuleImage(for key: DateCapsuleKey) -> NSImage {
+    if let cached = dateCapsuleImageCache[key] { return cached }
+    let image = Self.drawDateCapsuleImage(key)
+    if dateCapsuleImageCache.count >= DateCapsuleCache.capacity {
+      dateCapsuleImageCache.removeAll(keepingCapacity: true)
+    }
+    dateCapsuleImageCache[key] = image
+    return image
+  }
 
-    switch (rendering.dateText, rendering.segmentOrder) {
-    case let (.some(dateText), .dateThenTime):
-      attributedTitle.append(dateCapsuleString(dateText, flag: includeLabel ? clock.flag : nil))
-      appendTimeSegment(rendering.timeText, leadingSpace: true, to: attributedTitle)
-    case let (.some(dateText), .timeThenDate):
-      appendTimeSegment(rendering.timeText, leadingSpace: false, to: attributedTitle)
-      attributedTitle.append(NSAttributedString(string: " ", attributes: Self.baseTitleAttributes))
-      attributedTitle.append(dateCapsuleString(dateText, flag: includeLabel ? clock.flag : nil))
-    case (.none, _):
-      let prefix = includeLabel ? "\(clock.flag) " : ""
-      appendTimeSegment("\(prefix)\(rendering.timeText)", leadingSpace: false, to: attributedTitle)
+  /// Renders `draw` once into a Retina `NSBitmapImageRep` so AppKit's multi-display
+  /// status-item replicant snapshots blit pixels directly instead of re-invoking CoreText
+  /// per display.
+  private static func rasterizedImage(
+    size: NSSize,
+    scale: CGFloat,
+    draw: () -> Void
+  ) -> NSImage {
+    let resolvedScale = max(1, scale)
+    let pixelsWide = max(1, Int((size.width * resolvedScale).rounded(.up)))
+    let pixelsHigh = max(1, Int((size.height * resolvedScale).rounded(.up)))
+    guard let rep = NSBitmapImageRep(
+      bitmapDataPlanes: nil,
+      pixelsWide: pixelsWide,
+      pixelsHigh: pixelsHigh,
+      bitsPerSample: 8,
+      samplesPerPixel: 4,
+      hasAlpha: true,
+      isPlanar: false,
+      colorSpaceName: .deviceRGB,
+      bytesPerRow: 0,
+      bitsPerPixel: 0
+    ) else {
+      let fallback = NSImage(size: size)
+      fallback.lockFocus()
+      draw()
+      fallback.unlockFocus()
+      fallback.isTemplate = false
+      return fallback
+    }
+    rep.size = size
+    NSGraphicsContext.saveGraphicsState()
+    if let context = NSGraphicsContext(bitmapImageRep: rep) {
+      NSGraphicsContext.current = context
+      draw()
+      context.flushGraphics()
+    }
+    NSGraphicsContext.restoreGraphicsState()
+
+    let image = NSImage(size: size)
+    image.addRepresentation(rep)
+    image.isTemplate = false
+    return image
+  }
+
+  private func renderStatusClockImage(
+    for key: StatusBarVisualKey,
+    button: NSStatusBarButton?
+  ) -> NSImage {
+    let horizontalInset: CGFloat = 5
+    let segmentGap: CGFloat = 5
+    let barHeight: CGFloat = 22
+
+    let timeText: String
+    let capsuleImage: NSImage?
+    if let dateText = key.dateText {
+      let capsuleKey = DateCapsuleKey(
+        text: dateText,
+        flag: key.flag,
+        isDark: key.isDark,
+        backingScale: key.backingScale
+      )
+      capsuleImage = cachedDateCapsuleImage(for: capsuleKey)
+      timeText = key.timeText
+    } else {
+      capsuleImage = nil
+      timeText = key.flag.map { "\($0) \(key.timeText)" } ?? key.timeText
+    }
+
+    let textColor: NSColor
+    if let button {
+      var resolved = NSColor.labelColor
+      button.effectiveAppearance.performAsCurrentDrawingAppearance {
+        resolved = NSColor.labelColor.usingColorSpace(.sRGB) ?? NSColor.labelColor
+      }
+      textColor = resolved
+    } else {
+      textColor = key.buttonIsDark ? .white : .black
+    }
+
+    let timeAttrs: [NSAttributedString.Key: Any] = [
+      .font: NSFont.monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold),
+      .foregroundColor: textColor,
+      .kern: -0.2,
+    ]
+    let timeSize = (timeText as NSString).size(withAttributes: timeAttrs)
+    let capsuleWidth = capsuleImage?.size.width ?? 0
+    let gap = capsuleImage == nil ? 0 : segmentGap
+    let totalWidth = ceil(horizontalInset * 2 + capsuleWidth + gap + timeSize.width)
+    let size = NSSize(width: max(22, totalWidth), height: barHeight)
+
+    return Self.rasterizedImage(size: size, scale: key.backingScale) {
+      var x = horizontalInset
+      let timeY = floor((barHeight - timeSize.height) / 2)
+
+      func drawCapsule() {
+        guard let capsuleImage else { return }
+        let capY = floor((barHeight - capsuleImage.size.height) / 2)
+        capsuleImage.draw(
+          in: NSRect(origin: NSPoint(x: x, y: capY), size: capsuleImage.size),
+          from: .zero,
+          operation: .sourceOver,
+          fraction: 1.0
+        )
+        x += capsuleImage.size.width + segmentGap
+      }
+
+      func drawTime() {
+        (timeText as NSString).draw(at: NSPoint(x: x, y: timeY), withAttributes: timeAttrs)
+        x += timeSize.width + segmentGap
+      }
+
+      switch (capsuleImage, key.segmentOrder) {
+      case (.some, .dateThenTime):
+        drawCapsule()
+        drawTime()
+      case (.some, .timeThenDate):
+        drawTime()
+        drawCapsule()
+      case (.none, _):
+        drawTime()
+      }
     }
   }
 
-  private func appendTimeSegment(
-    _ text: String,
-    leadingSpace: Bool,
-    to attributedTitle: NSMutableAttributedString
-  ) {
-    let prefix = leadingSpace ? " " : ""
-    attributedTitle.append(
-      NSAttributedString(string: "\(prefix)\(text)", attributes: Self.timeTitleAttributes)
-    )
-  }
-
-  private func dateCapsuleString(_ text: String, flag: String?) -> NSAttributedString {
-    let key = DateCapsuleKey(
-      text: text,
-      flag: flag,
-      isDark: isDarkAppearanceActive,
-      backingScale: statusItem.button?.window?.backingScaleFactor
-        ?? NSScreen.main?.backingScaleFactor ?? 1
-    )
-    return dateCapsuleCache.string(for: key, make: Self.drawDateCapsule)
-  }
-
-  private static func drawDateCapsule(_ key: DateCapsuleKey) -> NSAttributedString {
+  private static func drawDateCapsuleImage(_ key: DateCapsuleKey) -> NSImage {
     let text = key.text
     let flag = key.flag
     let dateFont = dateCapsuleFont
@@ -558,37 +799,39 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
       width: ceil(flagSize.width + flagSpacing + textSize.width + horizontalPadding * 2),
       height: ceil(textSize.height + verticalPadding * 2)
     )
-    let image = NSImage(size: imageSize)
-    image.lockFocus()
-    let capsuleRect = NSRect(origin: .zero, size: imageSize)
-    NSColor.white.withAlphaComponent(key.isDark ? 0.92 : 0.82).setFill()
-    NSBezierPath(roundedRect: capsuleRect, xRadius: 5, yRadius: 5).fill()
+    return Self.rasterizedImage(size: imageSize, scale: key.backingScale) {
+      let capsuleRect = NSRect(origin: .zero, size: imageSize)
+      NSColor.white.withAlphaComponent(key.isDark ? 0.92 : 0.82).setFill()
+      NSBezierPath(roundedRect: capsuleRect, xRadius: 5, yRadius: 5).fill()
 
-    var drawX = horizontalPadding
-    if let flag {
-      (flag as NSString).draw(
-        at: NSPoint(x: drawX, y: verticalPadding + 0.5),
-        withAttributes: flagAttributes
-      )
-      drawX += flagSize.width + flagSpacing
+      var drawX = horizontalPadding
+      if let flag {
+        (flag as NSString).draw(
+          at: NSPoint(x: drawX, y: verticalPadding + 0.5),
+          withAttributes: flagAttributes
+        )
+        drawX += flagSize.width + flagSpacing
+      }
+
+      if let context = NSGraphicsContext.current {
+        context.saveGraphicsState()
+        context.compositingOperation = .clear
+        (text as NSString).draw(
+          at: NSPoint(x: drawX, y: verticalPadding - 0.5),
+          withAttributes: dateAttributes
+        )
+        context.restoreGraphicsState()
+      }
     }
+  }
 
-    if let context = NSGraphicsContext.current {
-      context.saveGraphicsState()
-      context.compositingOperation = .clear
-      (text as NSString).draw(
-        at: NSPoint(x: drawX, y: verticalPadding - 0.5),
-        withAttributes: dateAttributes
-      )
-      context.restoreGraphicsState()
-    }
-    image.unlockFocus()
-
+  private static func drawDateCapsule(_ key: DateCapsuleKey) -> NSAttributedString {
+    let image = drawDateCapsuleImage(key)
     let attachment = NSTextAttachment()
     attachment.image = image
-    let baselineOffset = round((dateFont.capHeight - imageSize.height) / 2) - 1.5
+    let baselineOffset = round((dateCapsuleFont.capHeight - image.size.height) / 2) - 1.5
     attachment.bounds = NSRect(
-      x: 0, y: baselineOffset, width: imageSize.width, height: imageSize.height)
+      x: 0, y: baselineOffset, width: image.size.width, height: image.size.height)
     return NSAttributedString(attachment: attachment)
   }
 

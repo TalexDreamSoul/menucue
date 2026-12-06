@@ -4,6 +4,110 @@ import Foundation
 /// already samples reliably; process attribution and hardware-arrival events stay out until
 /// their own collectors can make the same identity guarantees.
 enum DefaultAlertRules {
+  /// Bumped whenever a new category of built-in rules is introduced so existing installs
+  /// receive the new rules once without overwriting customized rules.
+  static let currentBuiltInDefaultsVersion = 2
+
+  static let legacyBuiltInRuleIDs: Set<UUID> = [
+    UUID(uuidString: "1A7160A7-58B7-4F3A-B21C-8E5E730E71F1")!,
+    UUID(uuidString: "9CE2D201-D7CF-4AC3-AE2C-1264A4C28491")!,
+    UUID(uuidString: "6B12A659-3848-4422-8693-6E78552A7E5A")!,
+    UUID(uuidString: "8D6DBBE3-BA60-4C0D-9FBB-EEF33C3B00B7")!,
+  ]
+
+  static func containsLegacyBuiltInRule(_ rules: [AlertRule]) -> Bool {
+    rules.contains { legacyBuiltInRuleIDs.contains($0.id) }
+  }
+
+  static func mergingNetworkHealthDefaults(
+    into existing: [AlertRule],
+    channels: Set<NotificationChannelKind> = [.system]
+  ) -> [AlertRule] {
+    let existingIDs = Set(existing.map(\.id))
+    let existingMetrics = Set(existing.map(\.metricID))
+    let additions = networkHealthRules(channels: channels).filter {
+      !existingIDs.contains($0.id) && !existingMetrics.contains($0.metricID)
+    }
+    return existing + additions
+  }
+
+  static func networkHealthRules(
+    channels: Set<NotificationChannelKind> = [.system]
+  ) -> [AlertRule] {
+    let resolvedChannels: Set<NotificationChannelKind> = channels.isEmpty ? [.system] : channels
+    return [
+      AlertRule(
+        id: UUID(uuidString: "D1E2F3A4-5B6C-4D7E-8F90-1A2B3C4D5E01")!,
+        name: L10n.string("Wi-Fi / Gateway Jitter"),
+        isEnabled: true,
+        metricID: "network.gateway.latency",
+        condition: .numeric(operator: .above, threshold: 80),
+        alertDuration: 90,
+        recoveryDuration: 90,
+        recoveryThreshold: 35,
+        cooldown: 900,
+        alertBodyTemplate: L10n.string("{{device.name}}: {{metric.value}} · {{diagnostic.hint}}"),
+        recoveryBodyTemplate: L10n.string("{{device.name}} recovered: {{metric.value}}"),
+        channels: resolvedChannels
+      ),
+      AlertRule(
+        id: UUID(uuidString: "D1E2F3A4-5B6C-4D7E-8F90-1A2B3C4D5E02")!,
+        name: L10n.string("Gateway Packet Loss"),
+        isEnabled: true,
+        metricID: "network.gateway.loss",
+        condition: .numeric(operator: .above, threshold: 10),
+        alertDuration: 90,
+        recoveryDuration: 90,
+        recoveryThreshold: 2,
+        cooldown: 900,
+        alertBodyTemplate: L10n.string("{{device.name}}: {{metric.value}} · {{diagnostic.hint}}"),
+        recoveryBodyTemplate: L10n.string("{{device.name}} recovered: {{metric.value}}"),
+        channels: resolvedChannels
+      ),
+      AlertRule(
+        id: UUID(uuidString: "D1E2F3A4-5B6C-4D7E-8F90-1A2B3C4D5E03")!,
+        name: L10n.string("AirDrop / Wi-Fi Channel Conflict"),
+        isEnabled: true,
+        metricID: "network.wifi.awdlConflict",
+        condition: .boolean(is: true),
+        alertDuration: 900,
+        recoveryDuration: 90,
+        cooldown: 7_200,
+        alertBodyTemplate: L10n.string("{{device.name}}: {{diagnostic.hint}}"),
+        recoveryBodyTemplate: L10n.string("{{device.name}}: Wi-Fi / AirDrop conflict resolved."),
+        channels: resolvedChannels
+      ),
+      AlertRule(
+        id: UUID(uuidString: "D1E2F3A4-5B6C-4D7E-8F90-1A2B3C4D5E04")!,
+        name: L10n.string("Network Speed Degraded"),
+        isEnabled: true,
+        metricID: "network.probe.downloadSpeed",
+        condition: .numeric(operator: .below, threshold: 256_000),
+        alertDuration: 90,
+        recoveryDuration: 90,
+        recoveryThreshold: 409_600,
+        cooldown: 900,
+        alertBodyTemplate: L10n.string("{{device.name}}: {{metric.value}} · {{diagnostic.hint}}"),
+        recoveryBodyTemplate: L10n.string("{{device.name}} recovered: {{metric.value}}"),
+        channels: resolvedChannels
+      ),
+      AlertRule(
+        id: UUID(uuidString: "D1E2F3A4-5B6C-4D7E-8F90-1A2B3C4D5E05")!,
+        name: L10n.string("Proxy High Latency"),
+        isEnabled: true,
+        metricID: "network.proxy.latency",
+        condition: .numeric(operator: .above, threshold: 1_000),
+        alertDuration: 90,
+        recoveryDuration: 90,
+        recoveryThreshold: 500,
+        cooldown: 900,
+        alertBodyTemplate: L10n.string("{{device.name}}: {{metric.value}} · {{diagnostic.hint}}"),
+        recoveryBodyTemplate: L10n.string("{{device.name}} recovered: {{metric.value}}"),
+        channels: resolvedChannels
+      ),
+    ]
+  }
+
   static func systemNotifications() -> [AlertRule] {
     let channel: Set<NotificationChannelKind> = [.system]
     return [
@@ -262,6 +366,6 @@ enum DefaultAlertRules {
         cooldown: 900,
         channels: channel
       ),
-    ]
+    ] + networkHealthRules(channels: channel)
   }
 }

@@ -50,11 +50,16 @@ actor AlertMonitoringService {
     }.min()
   }
 
-  static func liveProviders() -> [AlertMetricProviderKind: any AlertMetricProviding] {
+  static func liveProviders(
+    onNetworkHealthSample: (@Sendable (NetworkHealthSnapshot) -> Void)? = nil
+  ) -> [AlertMetricProviderKind: any AlertMetricProviding] {
     let kinds = AlertMetricProviderKind.allSampledCases
     return Dictionary(
       uniqueKeysWithValues: kinds.map { kind in
-        (kind, SystemAlertMetricProvider(kind: kind) as any AlertMetricProviding)
+        let deps = AlertMetricProviderDependencies(
+          onNetworkHealthSample: kind == .networkHealth ? onNetworkHealthSample : nil
+        )
+        return (kind, SystemAlertMetricProvider(kind: kind, dependencies: deps) as any AlertMetricProviding)
       })
   }
 
@@ -369,7 +374,7 @@ actor AlertMonitoringService {
 
 extension AlertMetricProviderKind {
   fileprivate static let allSampledCases: [AlertMetricProviderKind] = [
-    .system, .cpuDetail, .gpu, .memoryDetail, .storageDetail, .networkDetail, .thermal,
-    .battery,
+    .system, .cpuDetail, .gpu, .memoryDetail, .storageDetail, .networkDetail, .networkHealth,
+    .thermal, .battery,
   ]
 }

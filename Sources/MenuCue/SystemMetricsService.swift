@@ -237,6 +237,7 @@ final class SystemMetricsService: ObservableObject {
     let timer = Timer(fire: firstFire, interval: interval, repeats: true) { [weak self] _ in
       self?.tick()
     }
+    timer.tolerance = min(1.0, interval * 0.1)
     RunLoop.main.add(timer, forMode: .common)
     return timer
   }
@@ -408,8 +409,10 @@ final class SystemMetricsService: ObservableObject {
     to current: UInt64?,
     elapsed: TimeInterval
   ) -> Double {
-    guard let previous, let current, elapsed > 0, current >= previous else { return 0 }
-    return Double(current - previous) / elapsed
+    guard let previous, let current, elapsed > 0,
+      let delta = NetworkHealthProbe.wrapSafeByteDelta(from: previous, to: current)
+    else { return 0 }
+    return Double(delta) / elapsed
   }
 
   private struct SampleOutput {

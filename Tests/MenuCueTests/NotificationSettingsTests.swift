@@ -173,8 +173,8 @@ final class NotificationConfigurationServiceTests: XCTestCase {
     // stays the only enabled one and its shipped rules stay enabled.
     XCTAssertTrue(NotificationSettings.default.channel(.system).isEnabled)
     XCTAssertEqual(Set(NotificationSettings.default.channels.keys), [.system])
-    XCTAssertEqual(NotificationSettings.default.rules.count, 22)
-    XCTAssertEqual(NotificationSettings.default.enabledRuleCount, 17)
+    XCTAssertEqual(NotificationSettings.default.rules.count, 27)
+    XCTAssertEqual(NotificationSettings.default.enabledRuleCount, 22)
 
     try service.removeSecret(NotificationSecretField.barkDeviceKey)
     XCTAssertFalse(service.hasSavedSecret(NotificationSecretField.barkDeviceKey))

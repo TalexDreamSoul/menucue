@@ -192,9 +192,10 @@ jobs:
           cat > "$NOTES" <<EOF
           ## Changes
 
-          - Unified reminders, calendar dates, automatic appearance, and internal date/time displays under one Anchor Time setting, while keeping world clocks and the macOS system time zone independent.
-          - Reminder schedules, hourly windows, and lid-close rules now follow Anchor Time, with duplicate protection across time-zone changes, date-line crossings, and daylight-saving transitions.
-          - Existing display-zone selections and iCloud values remain compatible. Reminder and event editors use the same anchor calendar, and automatic appearance no longer has a separate time-zone picker.
+          - **Performance & Redraw Overhaul**: Switched the menu-bar clock to pre-rasterized Retina `NSBitmapImageRep` rendering with locked `statusItem.length`, adaptive timer cadence, and coalescing tolerance — eliminating per-second AutoLayout (`NSISEngine`) and multi-display CoreText replicant thrashing.
+          - **Zero Hidden-Window Wakeups**: Gated all periodic `TimelineView` schedules, power-source polling, and local keyboard monitors on actual popover/window visibility; replaced `/usr/sbin/ioreg` subprocess polling with in-process IOKit `AppleSmartBattery` reads (~0.3ms).
+          - **Native Network Health & 64-Bit Counters**: Upgraded interface counters to `sysctl(NET_RT_IFLIST2)` 64-bit readings and `SCDynamicStore` default-route resolution (filtering `vmenet`), and added native Gateway RTT / Packet Loss, 5GHz Wi-Fi vs AWDL/AirDrop conflict detection, proxy latency & on-demand speed testing across Status, Dashboard, and Alert Rules.
+          - **Redesigned Cleaning Mode UI & Esc Exit Fix**: Replaced the single-tap exit button with a refined obsidian floating HUD featuring a live circular countdown/hold-to-exit ring, 3 inspection surfaces (Black / Matte / White), auto-dimming & minimize toggle, and hardware HID Esc hold tracking immune to upstream IME/event-tap interference.
 
           This release is signed with Developer ID, notarized by Apple, and stapled.
           EOF

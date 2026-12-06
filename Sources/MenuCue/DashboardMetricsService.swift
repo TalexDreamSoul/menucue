@@ -98,6 +98,7 @@ final class DashboardMetricsService: ObservableObject {
       guard let self, let section = self.section else { return }
       self.load(section, generation: self.generation)
     }
+    timer.tolerance = min(0.5, refreshInterval * 0.1)
     // .common keeps the tab live while a menu or scroll gesture is tracking.
     RunLoop.main.add(timer, forMode: .common)
     self.timer = timer

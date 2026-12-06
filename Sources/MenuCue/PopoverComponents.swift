@@ -248,6 +248,7 @@ struct PopoverTabBar: View {
 /// Persistent footer: uptime on the left, an overflow menu on the right.
 struct PopoverFooter: View {
   @EnvironmentObject private var router: AppRouter
+  @ObservedObject private var popoverPresentation = PopoverPresentationState.shared
   let bootDate: Date?
   var isOverviewEditing: Bool = false
   var onToggleCustomize: () -> Void = {}
@@ -264,13 +265,13 @@ struct PopoverFooter: View {
         .font(.system(size: 10, weight: .medium))
         .foregroundStyle(.tertiary)
 
-      // A minute is the finest resolution the label shows, so refresh no faster.
-      TimelineView(.periodic(from: Date(), by: 60)) { context in
-        Text(uptimeText(at: context.date))
+      // A minute is the finest resolution the label shows, and paused while hidden.
+      PausablePeriodicTimelineView(interval: 60, isActive: popoverPresentation.isVisible) { date in
+        Text(uptimeText(at: date))
           .font(.system(size: 11, weight: .semibold, design: .rounded))
           .monospacedDigit()
           .foregroundStyle(.secondary)
-          .menuCueNumericTransition(value: uptimeText(at: context.date))
+          .menuCueNumericTransition(value: uptimeText(at: date))
       }
 
       Spacer(minLength: 8)

@@ -215,6 +215,11 @@ enum SystemMetricsProbe {
   private static func networkThroughputCounters(
     interfaceName: String
   ) -> (input: UInt64, output: UInt64)? {
+    let counters64 = NetworkHealthProbe.interfaceByteCounters64()
+    if let bytes = counters64[interfaceName] {
+      return bytes
+    }
+
     var addresses: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&addresses) == 0, let first = addresses else { return nil }
     defer { freeifaddrs(addresses) }
@@ -263,23 +268,42 @@ enum SystemMetricsProbe {
       candidates.append((name, String(cString: host)))
     }
 
-    // Physical interfaces first: en0 is Wi-Fi or Ethernet on every shipping Mac.
+    // Prefer macOS's authoritative default IPv4 route when present (handles USB/Thunderbolt
+    // Ethernet adapters overtaking Wi-Fi cleanly instead of guessing by interface name).
+    if let defaultInterface = NetworkHealthProbe.defaultIPv4Route()?.interface,
+      let routed = candidates.first(where: { $0.interface == defaultInterface })
+    {
+      return routed
+    }
+
+    // Fallback: deterministic physical interface order (en0 < en1 < en2 ... < bond* < other).
     return candidates.min { lhs, rhs in
-      interfaceRank(lhs.interface) < interfaceRank(rhs.interface)
+      let leftRank = interfaceRank(lhs.interface)
+      let rightRank = interfaceRank(rhs.interface)
+      if leftRank != rightRank { return leftRank < rightRank }
+      return lhs.interface < rhs.interface
     }
   }
 
-  private static func isCountableInterface(_ name: String, flags: UInt32) -> Bool {
+  static func isCountableInterface(_ name: String, flags: UInt32) -> Bool {
     guard flags & UInt32(IFF_UP) != 0, flags & UInt32(IFF_LOOPBACK) == 0 else { return false }
-    // awdl/llw carry AirDrop chatter and bridge/utun would double-count tunneled traffic.
-    let excludedPrefixes = ["awdl", "llw", "bridge", "utun", "ipsec", "gif", "stf", "ap"]
+    // awdl/llw carry AirDrop chatter, bridge/utun double-count tunnels, and vmenet/feth/anpi
+    // belong to container VMs and internal Apple plumbing.
+    let excludedPrefixes = [
+      "awdl", "llw", "bridge", "utun", "ipsec", "gif", "stf", "ap", "vmenet", "feth", "anpi",
+    ]
     return !excludedPrefixes.contains { name.hasPrefix($0) }
   }
 
-  private static func interfaceRank(_ name: String) -> Int {
-    if name.hasPrefix("en") { return 0 }
-    if name.hasPrefix("bond") { return 1 }
-    return 2
+  static func interfaceRank(_ name: String) -> Int {
+    if name.hasPrefix("en") {
+      if let suffix = Int(name.dropFirst(2)) {
+        return suffix
+      }
+      return 99
+    }
+    if name.hasPrefix("bond") { return 100 }
+    return 200
   }
 
   // MARK: - sysctl helpers

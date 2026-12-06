@@ -20,7 +20,11 @@ struct StatusTabView: View {
   var body: some View {
     PopoverHapticScrollView {
       VStack(spacing: PopoverMetrics.cardSpacing) {
-        SystemMetricsCards(metrics: metrics, detail: detail)
+        SystemMetricsCards(
+          metrics: metrics,
+          detail: detail,
+          networkHealth: model.networkHealthService
+        )
 
         // Pinned actions live here too so the common case needs no tab switch;
         // the Actions tab remains the full catalog.
@@ -51,6 +55,7 @@ struct StatusTabView: View {
           // Apply before retain() so the first timer uses the latest configured rate.
           metrics.applySamplingSettings(model.settings.metricsSampling)
           metrics.retain()
+          model.networkHealthService.refreshIfStale()
         },
         onStop: {
           metrics.release()
@@ -137,6 +142,7 @@ struct SystemMetricsCards: View {
   @EnvironmentObject private var router: AppRouter
   @ObservedObject var metrics: SystemMetricsService
   @ObservedObject var detail: SystemDetailService
+  @ObservedObject var networkHealth: NetworkHealthService
 
   private static let userColor = Color.accentColor
   private static let systemColor = Color.orange
@@ -338,12 +344,21 @@ struct SystemMetricsCards: View {
 
   private var networkCard: some View {
     let network = metrics.snapshot.network
+    let health = networkHealth.latest
 
     return PopoverCard(title: "Network", systemImage: "globe", tint: .blue, fillsHeight: true) {
-      if let interface = network.interfaceName {
-        Text(interface)
-          .font(.system(size: 10, weight: .medium))
-          .foregroundStyle(.tertiary)
+      HStack(spacing: 4) {
+        if let health, health.isAWDLChannelConflict {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .font(.system(size: 9))
+            .foregroundStyle(.orange)
+            .help(health.gatewayDiagnosticHint)
+        }
+        if let interface = network.interfaceName {
+          Text(interface)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.tertiary)
+        }
       }
     } content: {
       HStack(spacing: 4) {
@@ -367,6 +382,28 @@ struct SystemMetricsCards: View {
         }
       } else {
         CardPlaceholder(message: "No IPv4 address")
+      }
+      if let health {
+        HStack(spacing: 6) {
+          if let ping = health.gatewayPing {
+            let gwBad = ping.maxMs >= 80 || ping.packetLossPercent >= 10
+            Text(L10n.format("GW %dms", Int(ping.avgMs.rounded())))
+              .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+              .monospacedDigit()
+              .foregroundStyle(gwBad ? Color.orange : Color.secondary)
+          }
+          if let proxy = health.proxy {
+            let proxyBad = !proxy.reachable || (proxy.latencyMs ?? 0) >= 1_000
+            let label = proxy.reachable
+              ? proxy.latencyMs.map { L10n.format("Net %dms", Int($0.rounded())) } ?? "OK"
+              : L10n.string("Timeout")
+            Text(label)
+              .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+              .monospacedDigit()
+              .foregroundStyle(proxyBad ? Color.orange : Color.secondary)
+          }
+          Spacer(minLength: 0)
+        }
       }
     }
   }

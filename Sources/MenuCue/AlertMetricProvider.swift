@@ -34,15 +34,26 @@ struct AlertMetricProviderDependencies: @unchecked Sendable {
   var cpuTemperature: () -> Double?
   var fans: () -> [FanReading]
   var batteryStatus: () -> BatteryStatus?
+  var networkHealth: @Sendable (Bool) async -> NetworkHealthSnapshot
+  var isScreenLocked: @Sendable () -> Bool
+  var onNetworkHealthSample: (@Sendable (NetworkHealthSnapshot) -> Void)?
 
   init(
     sensorReader: SystemSensorReading = SystemSensorReader(),
-    powerProbe: PowerDiagnosticsProbing = SystemPowerDiagnosticsProbe()
+    powerProbe: PowerDiagnosticsProbing = SystemPowerDiagnosticsProbe(),
+    networkHealth: @escaping @Sendable (Bool) async -> NetworkHealthSnapshot = {
+      await NetworkHealthProbe.sample(includeSpeedTest: $0)
+    },
+    isScreenLocked: @escaping @Sendable () -> Bool = { NetworkHealthProbe.isScreenLocked() },
+    onNetworkHealthSample: (@Sendable (NetworkHealthSnapshot) -> Void)? = nil
   ) {
     self.thermalReadings = sensorReader.readThermalBreakdown
     self.cpuTemperature = sensorReader.readCPUTemperature
     self.fans = sensorReader.readFans
     self.batteryStatus = { try? powerProbe.batteryStatus() }
+    self.networkHealth = networkHealth
+    self.isScreenLocked = isScreenLocked
+    self.onNetworkHealthSample = onNetworkHealthSample
   }
 }
 
@@ -56,6 +67,8 @@ actor SystemAlertMetricProvider: AlertMetricProviding {
   private var previousDiskDate: Date?
   private var previousInterfaces: [String: (input: UInt64, output: UInt64)] = [:]
   private var previousInterfaceDate: Date?
+  private var networkHealthTicks = 0
+  private var shouldConfirmLowSpeedNextTick = false
 
   init(
     kind: AlertMetricProviderKind,
@@ -84,6 +97,8 @@ actor SystemAlertMetricProvider: AlertMetricProviding {
       values = sampleStorage(requests: requests, at: date)
     case .networkDetail:
       values = sampleNetwork(requests: requests, at: date)
+    case .networkHealth:
+      values = await sampleNetworkHealth(requests: requests, at: date)
     case .thermal:
       values = sampleThermals(requests: requests, at: date)
     case .battery:
@@ -109,6 +124,7 @@ actor SystemAlertMetricProvider: AlertMetricProviding {
     previousDiskDate = nil
     previousInterfaces = [:]
     previousInterfaceDate = nil
+    shouldConfirmLowSpeedNextTick = false
   }
 
   private func sampleSystem(
@@ -306,15 +322,17 @@ actor SystemAlertMetricProvider: AlertMetricProviding {
     if elapsed > 0 {
       for interface in interfaces {
         guard let previous = previousInterfaces[interface.name],
-          interface.counterIn >= previous.input,
-          interface.counterOut >= previous.output
+          let inDelta = NetworkHealthProbe.wrapSafeByteDelta(
+            from: previous.input, to: interface.counterIn),
+          let outDelta = NetworkHealthProbe.wrapSafeByteDelta(
+            from: previous.output, to: interface.counterOut)
         else { continue }
         add(
-          .number(Double(interface.counterIn - previous.input) / elapsed),
+          .number(Double(inDelta) / elapsed),
           id: "network.interface.downloadRate", targetID: interface.name,
           requests: requests, date: date, to: &result)
         add(
-          .number(Double(interface.counterOut - previous.output) / elapsed),
+          .number(Double(outDelta) / elapsed),
           id: "network.interface.uploadRate", targetID: interface.name,
           requests: requests, date: date, to: &result)
       }
@@ -324,6 +342,94 @@ actor SystemAlertMetricProvider: AlertMetricProviding {
         ($0.name, (input: $0.counterIn, output: $0.counterOut))
       })
     previousInterfaceDate = date
+    return result
+  }
+
+  private func sampleNetworkHealth(
+    requests: Set<AlertMetricRequest>,
+    at date: Date
+  ) async -> [AlertMetricRequest: AlertMetricObservation] {
+    guard !dependencies.isScreenLocked() else { return [:] }
+    networkHealthTicks += 1
+
+    let wantsSpeed = requests.contains(AlertMetricRequest(metricID: "network.probe.downloadSpeed"))
+    // Run the 512 KB speed probe every 10th unlocked cycle (~15 min), or immediately on the
+    // follow-up tick after a slow reading so sustained alerts confirm cleanly in 90s.
+    let shouldMeasureSpeed =
+      wantsSpeed && (networkHealthTicks % 10 == 1 || shouldConfirmLowSpeedNextTick)
+    let snapshot = await dependencies.networkHealth(shouldMeasureSpeed)
+    dependencies.onNetworkHealthSample?(snapshot)
+
+    var result: [AlertMetricRequest: AlertMetricObservation] = [:]
+    var gatewayContext: [String: String] = ["diagnostic.hint": snapshot.gatewayDiagnosticHint]
+    if let iface = snapshot.primaryInterface {
+      gatewayContext["source.identity"] = iface
+    }
+    if let ping = snapshot.gatewayPing {
+      add(
+        .number(ping.maxMs),
+        id: "network.gateway.latency",
+        requests: requests,
+        date: date,
+        context: gatewayContext,
+        to: &result
+      )
+      add(
+        .number(ping.packetLossPercent),
+        id: "network.gateway.loss",
+        requests: requests,
+        date: date,
+        context: gatewayContext,
+        to: &result
+      )
+    }
+
+    if snapshot.wifi != nil {
+      add(
+        .boolean(snapshot.isAirDropEveryoneConflict),
+        id: "network.wifi.awdlConflict",
+        requests: requests,
+        date: date,
+        context: gatewayContext,
+        to: &result
+      )
+    }
+
+    if let proxy = snapshot.proxy {
+      let proxyContext: [String: String] = ["diagnostic.hint": snapshot.proxyDiagnosticHint]
+      add(
+        .boolean(proxy.reachable),
+        id: "network.proxy.reachable",
+        requests: requests,
+        date: date,
+        context: proxyContext,
+        to: &result
+      )
+      if let latency = proxy.latencyMs {
+        add(
+          .number(latency),
+          id: "network.proxy.latency",
+          requests: requests,
+          date: date,
+          context: proxyContext,
+          to: &result
+        )
+      }
+      if let speed = proxy.downloadSpeedBytesPerSecond {
+        shouldConfirmLowSpeedNextTick = speed < 300_000
+        add(
+          .number(speed),
+          id: "network.probe.downloadSpeed",
+          requests: requests,
+          date: date,
+          context: proxyContext,
+          to: &result
+        )
+      } else {
+        shouldConfirmLowSpeedNextTick = false
+      }
+    }
+
     return result
   }
 
@@ -393,9 +499,11 @@ actor SystemAlertMetricProvider: AlertMetricProviding {
     context: [String: String] = [:],
     result: inout [AlertMetricRequest: AlertMetricObservation]
   ) {
-    guard let previous, let current, current >= previous else { return }
+    guard let previous, let current,
+      let delta = NetworkHealthProbe.wrapSafeByteDelta(from: previous, to: current)
+    else { return }
     add(
-      .number(Double(current - previous) / elapsed), id: id, requests: requests, date: date,
+      .number(Double(delta) / elapsed), id: id, requests: requests, date: date,
       context: context, to: &result)
   }
 
@@ -430,6 +538,10 @@ enum AlertMetricFormatter {
       switch definition?.unit {
       case .fraction:
         return "\(Int((number * 100).rounded()))%"
+      case .percent:
+        return "\(Int(number.rounded()))%"
+      case .milliseconds:
+        return "\(Int(number.rounded())) ms"
       case .bytes:
         return SystemMetricsFormatter.capacity(UInt64(max(0, number)))
       case .bytesPerSecond:

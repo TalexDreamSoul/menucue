@@ -28,6 +28,7 @@ final class SettingsStore {
         static let hotkeyBuiltInDefaultsVersion = "hotkeyBuiltInDefaultsVersion.v1"
         static let powerMonitoringEnabled = "powerMonitoringEnabled.v1"
         static let notificationSettings = "notificationSettings.v1"
+        static let alertBuiltInDefaultsVersion = "alertBuiltInDefaultsVersion.v1"
         static let preferenceSyncEnabled = "preferenceSyncEnabled"
         static let preferenceSyncOnboardingCompleted = "preferenceSyncOnboardingCompleted"
         static let portableModificationDates = "portableModificationDates.v1"
@@ -180,10 +181,44 @@ final class SettingsStore {
         guard let data = defaults.data(forKey: Key.notificationSettings),
               var settings = try? decoder.decode(NotificationSettings.self, from: data)
         else {
+            defaults.set(
+                DefaultAlertRules.currentBuiltInDefaultsVersion,
+                forKey: Key.alertBuiltInDefaultsVersion
+            )
             return .default
         }
         if settings.rules.isEmpty {
             settings.rules = DefaultAlertRules.systemNotifications()
+            defaults.set(
+                DefaultAlertRules.currentBuiltInDefaultsVersion,
+                forKey: Key.alertBuiltInDefaultsVersion
+            )
+            return settings
+        }
+        if defaults.integer(forKey: Key.alertBuiltInDefaultsVersion)
+            < DefaultAlertRules.currentBuiltInDefaultsVersion
+        {
+            if DefaultAlertRules.containsLegacyBuiltInRule(settings.rules) {
+                let enabledChannels = Set(
+                    NotificationChannelKind.allCases.filter { settings.channel($0).isEnabled }
+                )
+                let targetChannels: Set<NotificationChannelKind> =
+                    enabledChannels.isEmpty ? [.system] : enabledChannels
+                let merged = DefaultAlertRules.mergingNetworkHealthDefaults(
+                    into: settings.rules,
+                    channels: targetChannels
+                )
+                if merged != settings.rules {
+                    settings.rules = merged
+                    if let encoded = try? encoder.encode(settings) {
+                        defaults.set(encoded, forKey: Key.notificationSettings)
+                    }
+                }
+            }
+            defaults.set(
+                DefaultAlertRules.currentBuiltInDefaultsVersion,
+                forKey: Key.alertBuiltInDefaultsVersion
+            )
         }
         return settings
     }

@@ -446,16 +446,21 @@ private struct MenuBarFormatSettingsView: View {
 /// The rendered menu-bar string, sampled once a second. The row around it carries the
 /// label, so this renders only the value.
 private struct MenuBarFormatPreview: View {
+  @EnvironmentObject private var router: AppRouter
   let format: MenuBarFormatSettings
   let clock: ClockTimeZone
   @State private var renderer = MenuBarClockRenderer()
+
+  private var isPreviewVisible: Bool {
+    router.isVisible(.settings) && router.settingsPane == .menuBar
+  }
 
   var body: some View {
     if format.statusItemContent == .icon {
       iconPreview
     } else {
-      TimelineView(.periodic(from: .now, by: 1)) { context in
-        let output = rendering(at: context.date)
+      PausablePeriodicTimelineView(interval: 1, isActive: isPreviewVisible) { date in
+        let output = rendering(at: date)
         VStack(alignment: .trailing, spacing: 6) {
           Text(
             output.combinedText.isEmpty ? L10n.string("No visible output") : output.combinedText

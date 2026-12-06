@@ -39,10 +39,12 @@ let package = Package(
         .linkedFramework("AppKit"),
         .linkedFramework("ApplicationServices"),
         .linkedFramework("CoreAudio"),
+        .linkedFramework("CoreWLAN"),
         .linkedFramework("EventKit"),
         .linkedFramework("ServiceManagement"),
         .linkedFramework("Security"),
         .linkedFramework("SwiftUI"),
+        .linkedFramework("SystemConfiguration"),
         .unsafeFlags([
           "-Xlinker", "-rpath",
           "-Xlinker", "@executable_path/../Frameworks",

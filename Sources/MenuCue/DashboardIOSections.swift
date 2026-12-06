@@ -121,6 +121,7 @@ struct DashboardStorageSection: View {
 struct DashboardNetworkSection: View {
   @ObservedObject var metrics: SystemMetricsService
   @ObservedObject var dashboard: DashboardMetricsService
+  @ObservedObject var networkHealth: NetworkHealthService
 
   private var trafficSeries: [ChartSeries] {
     [
@@ -135,6 +136,8 @@ struct DashboardNetworkSection: View {
     let network = metrics.snapshot.network
 
     VStack(spacing: DashboardMetrics.cardSpacing) {
+      networkHealthCard
+
       DashboardCard(title: L10n.string("Traffic"), systemImage: "globe", tint: .blue) {
         if let interface = network.interfaceName {
           Text(interface)
@@ -191,9 +194,6 @@ struct DashboardNetworkSection: View {
                 if let mac = interface.macAddress {
                   DataRow(label: L10n.string("Hardware address"), value: mac)
                 }
-                // Rates, not totals: the kernel's per-interface octet counters are
-                // 32-bit and wrap every 4.29 GB, so a "since boot" figure would be
-                // wrong within a day. Differences across two reads stay correct.
                 DataRow(
                   label: L10n.string("Download"),
                   value: interface.downloadBytesPerSecond.map(SystemMetricsFormatter.rate) ?? "—")
@@ -204,6 +204,123 @@ struct DashboardNetworkSection: View {
             }
           }
         }
+      }
+    }
+    .onAppear {
+      networkHealth.refreshIfStale()
+    }
+  }
+
+  private var networkHealthCard: some View {
+    let health = networkHealth.latest
+
+    return DashboardCard(
+      title: L10n.string("Network Health"),
+      systemImage: "waveform.path.ecg",
+      tint: (health?.isAWDLChannelConflict == true) ? .orange : .green
+    ) {
+      HStack(spacing: 8) {
+        if networkHealth.isRefreshing {
+          ProgressView()
+            .controlSize(.small)
+        }
+        Button(L10n.string("Test Speed")) {
+          networkHealth.refresh(includeSpeedTest: true)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+        .disabled(networkHealth.isRefreshing)
+      }
+    } content: {
+      if let health {
+        VStack(alignment: .leading, spacing: 10) {
+          if health.isAWDLChannelConflict {
+            HStack(alignment: .top, spacing: 8) {
+              Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .font(.caption)
+              Text(health.gatewayDiagnosticHint)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+          }
+
+          HStack(spacing: 12) {
+            let gwValue: String = health.gatewayPing.map {
+              L10n.format("%.0f / %.0f ms", $0.avgMs, $0.maxMs)
+            } ?? "—"
+            let gwBad = (health.gatewayPing?.maxMs ?? 0) >= 80
+              || (health.gatewayPing?.packetLossPercent ?? 0) >= 10
+            StatTile(
+              title: L10n.string("Gateway RTT"),
+              value: gwValue,
+              tint: gwBad ? .orange : .green
+            )
+
+            let proxyValue: String = {
+              guard let proxy = health.proxy else { return "—" }
+              guard proxy.reachable else { return L10n.string("Timeout") }
+              return proxy.latencyMs.map { L10n.format("%d ms", Int($0.rounded())) } ?? "OK"
+            }()
+            let proxyBad = (health.proxy?.reachable == false)
+              || (health.proxy?.latencyMs ?? 0) >= 1_000
+            StatTile(
+              title: L10n.string("Proxy Latency"),
+              value: proxyValue,
+              tint: proxyBad ? .orange : .blue
+            )
+
+            let speedValue = health.proxy?.downloadSpeedBytesPerSecond.map(
+              SystemMetricsFormatter.rate
+            ) ?? "—"
+            let speedBad = (health.proxy?.downloadSpeedBytesPerSecond ?? .greatestFiniteMagnitude)
+              < 256_000
+            StatTile(
+              title: L10n.string("Measured Speed"),
+              value: speedValue,
+              tint: speedBad ? .orange : .teal
+            )
+          }
+
+          Divider().opacity(0.4)
+
+          if let gw = health.gatewayIP {
+            let lossText = health.gatewayPing.map {
+              L10n.format("%@ · loss %@", gw, "\(Int($0.packetLossPercent.rounded()))%")
+            } ?? gw
+            DataRow(label: L10n.string("Gateway"), value: lossText)
+          }
+          if let wifi = health.wifi {
+            DataRow(label: L10n.string("Wi-Fi Channel"), value: wifi.channelSummary)
+            if let rssi = wifi.rssi, let tx = wifi.transmitRateMbps {
+              DataRow(
+                label: L10n.string("Signal & Link"),
+                value: L10n.format("%d dBm · %.0f Mbps", rssi, tx)
+              )
+            }
+            let airDropText = wifi.airDropMode ?? L10n.string("Unknown")
+            let awdlText = wifi.awdlActive ? L10n.string("AWDL active") : L10n.string("AWDL idle")
+            DataRow(
+              label: L10n.string("AirDrop & AWDL"),
+              value: "\(airDropText) · \(awdlText)",
+              valueColor: wifi.isAWDLChannelConflict ? .orange : .primary
+            )
+          }
+          if let proxy = health.proxy {
+            if let node = proxy.activeNode {
+              DataRow(label: L10n.string("Active Node"), value: node)
+            }
+            if let endpoint = proxy.endpoint {
+              DataRow(label: L10n.string("System Proxy"), value: endpoint)
+            }
+          }
+        }
+      } else {
+        UnsupportedNote(message: L10n.string("Sampling network health…"))
       }
     }
   }
