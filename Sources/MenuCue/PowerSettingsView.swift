@@ -29,6 +29,7 @@ struct PowerSettingsView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: SettingsMetrics.cardSpacing) {
       monitoringSection
+      chargeLimitSection
       powerHelperSection(isProminent: powerHelper.registrationState.needsProminentRemediation)
       powerProfilesSection
       readoutsSection
@@ -94,6 +95,197 @@ struct PowerSettingsView: View {
         }
       }
     }
+  }
+
+  // MARK: - Battery Charge Limit & Thermal Guard
+
+  private var chargeLimitSection: some View {
+    let settings = model.settings.chargeLimitSettings
+    return SettingsCard(
+      L10n.string("Battery Charge Limit & Thermal Guard"),
+      desc: L10n.string(
+        "Protects battery health with a customizable cap, Sailing hysteresis band, thermal pause, and automatic rollback if the Helper is removed."
+      )
+    ) {
+      SettingsRows {
+        SettingsRowToggle(
+          L10n.string("Enable Charge Limit & Thermal Guard"),
+          desc: L10n.string(
+            "Uses MenuCueHelper SMC keys (CHTE / CH0B / BCLM) when unlocked, or alerts you alongside macOS native Charge Limit."
+          ),
+          isOn: Binding(
+            get: { settings.isEnabled },
+            set: { value in
+              model.updateSettings { $0.chargeLimitSettings.isEnabled = value }
+            }
+          )
+        )
+
+        SettingsRow(
+          L10n.string("SMC Charge Control"),
+          desc: chargeLimitBackendDescription
+        ) {
+          HStack(spacing: 8) {
+            SettingsChip(
+              chargeLimitBackendChipText,
+              systemImage: chargeLimitBackendChipIcon,
+              tint: chargeLimitBackendChipTint
+            )
+            if powerHelper.chargeLimitSupported == false {
+              Button(L10n.string("Open Battery Settings")) {
+                BatteryChargeLimitService.openSystemBatterySettings()
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+            }
+          }
+        }
+
+        SettingsRow(
+          L10n.string("Charge Limit"),
+          desc: L10n.string("Pause charging once the battery reaches this level (60%–95%).")
+        ) {
+          HStack(spacing: 10) {
+            Text("\(settings.limitPercent)%")
+              .font(.system(size: 12, weight: .semibold, design: .rounded))
+              .monospacedDigit()
+              .frame(width: 44, alignment: .trailing)
+            Stepper(
+              "",
+              onIncrement: {
+                model.updateSettings { $0.chargeLimitSettings.limitPercent = min(95, $0.chargeLimitSettings.limitPercent + 5) }
+              },
+              onDecrement: {
+                model.updateSettings { $0.chargeLimitSettings.limitPercent = max(60, $0.chargeLimitSettings.limitPercent - 5) }
+              }
+            )
+            .labelsHidden()
+          }
+        }
+        .disabled(!settings.isEnabled)
+
+        SettingsRow(
+          L10n.string("Sailing Hysteresis"),
+          desc: L10n.format(
+            "Wait until battery drops to %d%% before recharging again, avoiding micro-cycles.",
+            settings.resumePercent
+          )
+        ) {
+          HStack(spacing: 10) {
+            Text("-\(settings.sailingDeltaPercent)%")
+              .font(.system(size: 12, design: .rounded))
+              .monospacedDigit()
+              .frame(width: 44, alignment: .trailing)
+            Stepper(
+              "",
+              onIncrement: {
+                model.updateSettings { $0.chargeLimitSettings.sailingDeltaPercent = min(15, $0.chargeLimitSettings.sailingDeltaPercent + 1) }
+              },
+              onDecrement: {
+                model.updateSettings { $0.chargeLimitSettings.sailingDeltaPercent = max(0, $0.chargeLimitSettings.sailingDeltaPercent - 1) }
+              }
+            )
+            .labelsHidden()
+          }
+        }
+        .disabled(!settings.isEnabled)
+
+        SettingsRow(
+          L10n.string("Thermal Pause Threshold"),
+          desc: L10n.string("Temporarily pause charging if battery thermistor temperature reaches this limit.")
+        ) {
+          HStack(spacing: 10) {
+            Text(
+              settings.pauseOnHighTemperatureCelsius <= 0
+                ? L10n.string("Off")
+                : String(format: "%.0f°C", settings.pauseOnHighTemperatureCelsius)
+            )
+            .font(.system(size: 12, design: .rounded))
+            .monospacedDigit()
+            .frame(width: 44, alignment: .trailing)
+            Stepper(
+              "",
+              onIncrement: {
+                model.updateSettings {
+                  let current = $0.chargeLimitSettings.pauseOnHighTemperatureCelsius
+                  $0.chargeLimitSettings.pauseOnHighTemperatureCelsius = current <= 0 ? 38 : min(48, current + 1)
+                }
+              },
+              onDecrement: {
+                model.updateSettings {
+                  let current = $0.chargeLimitSettings.pauseOnHighTemperatureCelsius
+                  $0.chargeLimitSettings.pauseOnHighTemperatureCelsius = current <= 35 ? 0 : current - 1
+                }
+              }
+            )
+            .labelsHidden()
+          }
+        }
+        .disabled(!settings.isEnabled)
+
+        if settings.isEnabled {
+          SettingsRow(
+            L10n.string("One-Time Top-Up"),
+            desc: L10n.string("Temporarily allow charging to 100%; resets automatically once full or unplugged.")
+          ) {
+            Button(
+              settings.isTopUpActive
+                ? L10n.string("Cancel Top-Up")
+                : L10n.string("Top Up to 100%")
+            ) {
+              model.updateSettings { $0.chargeLimitSettings.isTopUpActive.toggle() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+        }
+      }
+    }
+  }
+
+  private var chargeLimitBackendDescription: String {
+    if !powerHelper.registrationState.isEnabled {
+      return L10n.string("Install or refresh the Power Helper below to probe AppleSMC charge keys.")
+    }
+    if !powerHelper.supportsChargeLimit {
+      return L10n.string("Refresh the Power Helper to enable SMC charge limit support.")
+    }
+    if powerHelper.chargeLimitSupported == true, let backend = powerHelper.chargeLimitBackend {
+      return L10n.format("Hardware SMC charge inhibit verified on key %@.", backend)
+    }
+    if powerHelper.chargeLimitSupported == false {
+      return L10n.string(
+        "This Mac's macOS firmware locks third-party SMC charge keys. Use System Settings → Battery for native Charge Limit (80%); MenuCue still provides live bypass telemetry and thermal cues."
+      )
+    }
+    return L10n.string("Probing AppleSMC support…")
+  }
+
+  private var chargeLimitBackendChipText: String {
+    if !powerHelper.registrationState.isEnabled || !powerHelper.supportsChargeLimit {
+      return L10n.string("Helper Required")
+    }
+    if powerHelper.chargeLimitSupported == true, let backend = powerHelper.chargeLimitBackend {
+      return powerHelper.chargeInhibited
+        ? L10n.format("%@ · Holding", backend)
+        : L10n.format("%@ · Ready", backend)
+    }
+    if powerHelper.chargeLimitSupported == false {
+      return L10n.string("Native macOS Managed")
+    }
+    return L10n.string("Checking…")
+  }
+
+  private var chargeLimitBackendChipIcon: String {
+    if powerHelper.chargeLimitSupported == true { return "bolt.shield.fill" }
+    if powerHelper.chargeLimitSupported == false { return "lock.shield" }
+    return "shield"
+  }
+
+  private var chargeLimitBackendChipTint: Color {
+    if powerHelper.chargeLimitSupported == true { return .green }
+    if powerHelper.chargeLimitSupported == false { return .teal }
+    return .secondary
   }
 
   // MARK: - System power profiles

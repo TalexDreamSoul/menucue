@@ -17,6 +17,7 @@ struct NotificationSettingsView: View {
         SettingsBanner(message, systemImage: "exclamationmark.triangle.fill", tint: .red)
       }
       runtimeCard
+      agentGuardCard
       channelCard
       ReminderSettingsView(model: model)
       rulesCard
@@ -93,6 +94,87 @@ struct NotificationSettingsView: View {
     return NotificationChannelKind.allCases.filter { kind in
       settings.channel(kind).isEnabled && configuration.canEnable(kind, settings: settings)
     }.count
+  }
+
+  private var agentGuardCard: some View {
+    let guardSettings = model.settings.agentGuardSettings
+    return SettingsCard(
+      L10n.string("AI Agent Guard"),
+      desc: L10n.string(
+        "Detects running Claude Code, Codex, OpenCode, Aider, Swift, Xcode, and Cargo tasks in-process with zero subprocess forks, prevents idle sleep while active, and pushes completion alerts to your enabled channels."
+      ),
+      action: {
+        Button(L10n.string("Copy Claude Code Hook")) {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(AgentGuardService.claudeHookSnippet, forType: .string)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+      }
+    ) {
+      SettingsRows {
+        SettingsRowToggle(
+          L10n.string("Enable AI Agent Guard"),
+          desc: L10n.string(
+            "Polls active processes every 12 seconds in-process and watches ~/.menucue/agent-status.json."
+          ),
+          isOn: Binding(
+            get: { guardSettings.isEnabled },
+            set: { value in model.updateSettings { $0.agentGuardSettings.isEnabled = value } }
+          )
+        )
+        SettingsRowToggle(
+          L10n.string("Prevent idle sleep while agents are running"),
+          desc: L10n.string(
+            "Automatically holds an IOPMAssertion while an AI agent or build is active and releases it on finish."
+          ),
+          isOn: Binding(
+            get: { guardSettings.preventSleepWhileRunning },
+            set: { value in model.updateSettings { $0.agentGuardSettings.preventSleepWhileRunning = value } }
+          )
+        )
+        .disabled(!guardSettings.isEnabled)
+
+        SettingsRowToggle(
+          L10n.string("Notify on task completion or input wait"),
+          desc: L10n.string(
+            "Delivers through all enabled channels below (System, Bark, Feishu, Telegram, Webhook) plus Notch Cue."
+          ),
+          isOn: Binding(
+            get: { guardSettings.notifyOnCompletion },
+            set: { value in model.updateSettings { $0.agentGuardSettings.notifyOnCompletion = value } }
+          )
+        )
+        .disabled(!guardSettings.isEnabled)
+
+        SettingsRow(
+          L10n.string("Minimum run time for process alerts"),
+          desc: L10n.string("Ignores short CLI lookups below this duration to avoid notification noise.")
+        ) {
+          HStack(spacing: 10) {
+            Text(L10n.format("%ds", guardSettings.minimumRunSecondsForAlert))
+              .font(.system(size: 12, design: .rounded))
+              .monospacedDigit()
+              .frame(width: 44, alignment: .trailing)
+            Stepper(
+              "",
+              onIncrement: {
+                model.updateSettings {
+                  $0.agentGuardSettings.minimumRunSecondsForAlert = min(600, $0.agentGuardSettings.minimumRunSecondsForAlert + 10)
+                }
+              },
+              onDecrement: {
+                model.updateSettings {
+                  $0.agentGuardSettings.minimumRunSecondsForAlert = max(5, $0.agentGuardSettings.minimumRunSecondsForAlert - 10)
+                }
+              }
+            )
+            .labelsHidden()
+          }
+        }
+        .disabled(!guardSettings.isEnabled || !guardSettings.notifyOnCompletion)
+      }
+    }
   }
 
   private var channelCard: some View {

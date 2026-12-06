@@ -39,21 +39,15 @@ extension PopoverTab {
 
   var title: String {
     switch self {
-    case .overview: return L10n.string("Overview")
-    case .status: return L10n.string("Status")
-    case .power: return L10n.string("Power")
     case .calendar: return L10n.string("Calendar")
-    case .actions: return L10n.string("Actions")
+    case .status: return L10n.string("Status")
     }
   }
 
   var systemImage: String {
     switch self {
-    case .overview: return "square.grid.3x3.fill"
-    case .status: return "waveform.path.ecg"
-    case .power: return "bolt.heart.fill"
     case .calendar: return "calendar"
-    case .actions: return "square.grid.2x2"
+    case .status: return "waveform.path.ecg"
     }
   }
 }
@@ -69,10 +63,12 @@ struct StatusPopoverView: View {
   @ObservedObject private var popoverPresentation = PopoverPresentationState.shared
   @StateObject private var metrics = SystemMetricsService()
   @StateObject private var keyMonitorGate = VisibilityGate()
+  @StateObject private var calendarHoverPanel = CalendarDayHoverPanelController()
+  @ObservedObject private var fileShelfStore: FileShelfStore
   /// Mirrors `router.popoverTab`, and is what the transition animates against. The
   /// router carries no direction, so the local copy is what tells a tap from a swipe
   /// which way to slide.
-  @State private var selectedTab: PopoverTab = .status
+  @State private var selectedTab: PopoverTab = .calendar
   @State private var visibleMonthDate = Date()
   @State private var selectedCalendarDate = Date()
   @State private var calendarPresentationCache = CalendarMonthPresentationCache()
@@ -83,8 +79,7 @@ struct StatusPopoverView: View {
   @FocusState private var isPopoverFocused: Bool
   @State private var isCommandPressed: Bool = false
   @State private var keyMonitor: Any?
-  @AppStorage("hasSeenQuickSwitchTip.v1") private var hasSeenQuickSwitchTip: Bool = false
-  @State private var isOverviewEditing: Bool = false
+  @AppStorage("hasSeenQuickSwitchTip.v2") private var hasSeenQuickSwitchTip: Bool = false
 
   init(
     model: AppModel,
@@ -96,9 +91,10 @@ struct StatusPopoverView: View {
     self.checkForUpdates = checkForUpdates
     self.quitApp = quitApp
     self.swipeRelay = swipeRelay
+    self.fileShelfStore = model.notchCueController.fileShelfStore
     // Nothing has asked for a tab yet, so the popover opens on the first one in the
     // user's own order.
-    _selectedTab = State(initialValue: model.settings.popoverTabOrder.first ?? .status)
+    _selectedTab = State(initialValue: model.settings.popoverTabOrder.first ?? .calendar)
   }
 
   private var tabs: [PopoverTab] {
@@ -124,7 +120,7 @@ struct StatusPopoverView: View {
           Image(systemName: "command")
             .font(.system(size: 11, weight: .bold))
             .foregroundStyle(Color.accentColor)
-          Text(L10n.string("Press 1-4 to switch tabs quickly, or hold ⌘ for shortcuts."))
+          Text(L10n.string("Press 1-2 to switch tabs quickly, or hold ⌘ for shortcuts."))
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
           Spacer()
@@ -149,8 +145,8 @@ struct StatusPopoverView: View {
 
       PopoverFooter(
         bootDate: metrics.bootDate,
-        isOverviewEditing: isOverviewEditing,
-        onToggleCustomize: toggleOverviewCustomize,
+        shelfItemCount: fileShelfStore.items.count,
+        onToggleFileShelf: { model.notchCueController.toggleFileShelf() },
         newEvent: openQuickEventEditor,
         checkForUpdates: checkForUpdates,
         quitApp: quitApp
@@ -160,6 +156,11 @@ struct StatusPopoverView: View {
     }
     .frame(width: PopoverMetrics.width, height: model.settings.popoverHeight, alignment: .top)
     .background(VisualEffectBackground(material: .popover, blendingMode: .behindWindow, state: .active))
+    .background(
+      PopoverWindowAccessor { window in
+        calendarHoverPanel.updateAnchorWindow(window)
+      }
+    )
     .focusable()
     .focused($isPopoverFocused)
     .menuCueFocusEffectDisabled()
@@ -173,12 +174,14 @@ struct StatusPopoverView: View {
         },
         onStop: {
           removeKeyMonitor()
+          calendarHoverPanel.hide(animated: false)
         }
       )
     }
     .onDisappear {
       keyMonitorGate.disconnect()
       removeKeyMonitor()
+      calendarHoverPanel.hide(animated: false)
     }
     .menuCueHorizontalArrowNavigation { offset in
       select(selectedTab.moving(by: offset, in: tabs), direction: offset)
@@ -261,27 +264,14 @@ struct StatusPopoverView: View {
 
   private func select(_ tab: PopoverTab, direction: Int) {
     guard tab != selectedTab else { return }
-    if tab != .overview {
-      isOverviewEditing = false
+    if tab != .calendar {
+      calendarHoverPanel.hide(animated: false)
     }
     navigationDirection = direction
     withAnimation(motion.navigationAnimation) {
       selectedTab = tab
     }
     MenuCueHaptics.performAlignment()
-  }
-
-  private func toggleOverviewCustomize() {
-    if selectedTab == .overview {
-      withAnimation(motion.stateAnimation) {
-        isOverviewEditing.toggle()
-      }
-    } else {
-      select(.overview, direction: navigationDirection(to: .overview))
-      withAnimation(motion.stateAnimation) {
-        isOverviewEditing = true
-      }
-    }
   }
 
   /// Tabs slide in from the side they came from, so the motion matches the gesture
@@ -293,26 +283,18 @@ struct StatusPopoverView: View {
   @ViewBuilder
   private var tabContent: some View {
     switch selectedTab {
-    case .overview:
-      OverviewTabView(model: model, metrics: metrics, isEditing: $isOverviewEditing)
+    case .calendar:
+      calendarTab
         .transition(tabTransition)
     case .status:
-      StatusTabView(model: model, metrics: metrics)
-        .transition(tabTransition)
-    case .power:
-      PowerTabView(
+      StatusTabView(
         model: model,
+        metrics: metrics,
         diagnostics: model.powerDiagnosticsService,
         processEnergy: model.processEnergyService,
         processHealth: model.processHealthService
       )
       .transition(tabTransition)
-    case .calendar:
-      calendarTab
-        .transition(tabTransition)
-    case .actions:
-      ActionsTabView(model: model)
-        .transition(tabTransition)
     }
   }
 
@@ -335,7 +317,10 @@ struct StatusPopoverView: View {
           allDayEventDatePolicy: model.settings.allDayEventDatePolicy,
           showsDateDistance: model.settings.calendarShowsDateDistance,
           showsMonthStats: model.settings.calendarShowsMonthStats,
-          workdayScheme: model.settings.calendarWorkdayScheme
+          workdayScheme: model.settings.calendarWorkdayScheme,
+          onHoverDayChange: { content in
+            calendarHoverPanel.updateHover(content)
+          }
         )
         .onAppear {
           model.setVisibleCalendarMonth(visibleMonthDate)
@@ -350,7 +335,7 @@ struct StatusPopoverView: View {
           weekStartDay: model.settings.calendarWeekStartDay,
           showsLunarCalendar: model.settings.showsLunarCalendar,
           allDayEventDatePolicy: model.settings.allDayEventDatePolicy,
-          showsDateDistance: model.settings.calendarShowsDateDistance,
+          showsDateDistance: false,
           workdayScheme: model.settings.calendarWorkdayScheme
         )
         eventsSection
@@ -358,13 +343,24 @@ struct StatusPopoverView: View {
     }
   }
 
+  /// Avoids displaying two identical cards when the system clock and an explicit entry
+  /// resolve to the exact same time zone without distinct custom labels.
+  private var displayedWorldClocks: [ClockTimeZone] {
+    var seenKeys = Set<String>()
+    return model.settings.clockTimeZones.filter { clock in
+      let key = "\(clock.timeZone.identifier)|\(clock.customLabel ?? "")"
+      return seenKeys.insert(key).inserted
+    }
+  }
+
   private func clockCard(date: Date) -> some View {
-    PopoverCard(title: "World Clocks", systemImage: "globe.desk", tint: .indigo) {
-      Text("\(model.settings.clockTimeZones.count)")
+    let clocks = displayedWorldClocks
+    return PopoverCard(title: "World Clocks", systemImage: "globe.desk", tint: .indigo) {
+      Text("\(clocks.count)")
         .font(.system(size: 10, weight: .semibold))
         .foregroundStyle(.tertiary)
     } content: {
-      ForEach(model.settings.clockTimeZones) { clock in
+      ForEach(clocks) { clock in
         ClockCard(clock: clock, date: date)
       }
     }
@@ -859,6 +855,7 @@ private struct MonthCalendarView: View {
   let showsDateDistance: Bool
   let showsMonthStats: Bool
   let workdayScheme: WorkdayScheme
+  var onHoverDayChange: (CalendarDayHoverContent?) -> Void = { _ in }
   @State private var hoveredDate: Date?
 
   private let weekNumberColumnWidth: CGFloat = 22
@@ -989,6 +986,11 @@ private struct MonthCalendarView: View {
                 // the exit event of the previous cell wipes the new one.
                 hoveredDate = isHovering ? day.date : (isHovered(day) ? nil : hoveredDate)
               }
+              if isHovering {
+                onHoverDayChange(makeHoverContent(for: day))
+              } else if isHovered(day) || hoveredDate == nil {
+                onHoverDayChange(nil)
+              }
             }
           }
         }
@@ -996,66 +998,188 @@ private struct MonthCalendarView: View {
       .overlay(monthOutline)
       .animation(motion.navigationAnimation, value: monthStart)
 
-      if showsMonthStats {
-        monthStatsRow
-      }
-
-      if showsDateDistance {
-        dateDistanceRow
+      if showsMonthStats || showsDateDistance {
+        VStack(spacing: 8) {
+          if showsMonthStats {
+            monthStatsProgressView
+          }
+          if showsDateDistance {
+            dateDistanceRow
+          }
+        }
+        .padding(.top, 2)
       }
     }
     .padding(10)
     .background(Color.secondary.opacity(0.06))
     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .onDisappear {
+      onHoverDayChange(nil)
+    }
   }
 
-  /// How much of the visible month is work. Fixed height, like the row below it, so
-  /// neither one makes the card breathe as the pointer crosses the grid.
-  private var monthStatsRow: some View {
+  /// Visual month workday progress widget: dual-tone capsule progress bar paired with
+  /// clean dot-coded counts instead of a dense plain-text line.
+  private var monthStatsProgressView: some View {
     let stats = WorkdayCalculator.monthStats(
       month: monthDate,
       scheme: workdayScheme,
       calendar: calendar,
       now: Date()
     )
-    return HStack(spacing: 6) {
-      Text(stats.localizedSummary)
-        .font(.system(size: 10.5, weight: .medium))
-        .foregroundStyle(.secondary)
-      if stats.isEstimated {
-        Text(L10n.string("Estimated as Mon-Fri"))
-          .font(.system(size: 9.5))
-          .foregroundStyle(.tertiary)
+    let remaining = max(0, stats.workdays - stats.elapsedWorkdays)
+    let progress: Double = {
+      guard stats.workdays > 0 else { return 0 }
+      if stats.containsToday {
+        return min(1, max(0, Double(stats.elapsedWorkdays) / Double(stats.workdays)))
       }
-      Spacer(minLength: 0)
+      return monthStart < Date() ? 1.0 : 0.0
+    }()
+    let percentInt = Int((progress * 100).rounded())
+
+    return VStack(alignment: .leading, spacing: 6) {
+      HStack(alignment: .firstTextBaseline, spacing: 6) {
+        Text(L10n.string("Month Workdays"))
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(.secondary)
+        if stats.isEstimated {
+          Text(L10n.string("Estimated as Mon-Fri"))
+            .font(.system(size: 9))
+            .foregroundStyle(.tertiary)
+        }
+        Spacer(minLength: 4)
+        if stats.containsToday {
+          Text("\(stats.elapsedWorkdays)/\(stats.workdays)")
+            .font(.system(size: 10, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.primary)
+          Text("\(percentInt)%")
+            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Color.accentColor.opacity(0.14), in: Capsule())
+        } else {
+          Text(L10n.format("%d workdays", stats.workdays))
+            .font(.system(size: 10, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+      }
+
+      GeometryReader { proxy in
+        ZStack(alignment: .leading) {
+          Capsule(style: .continuous)
+            .fill(Color.primary.opacity(0.08))
+          if progress > 0 {
+            Capsule(style: .continuous)
+              .fill(
+                LinearGradient(
+                  colors: [Color.cyan, Color.accentColor],
+                  startPoint: .leading,
+                  endPoint: .trailing
+                )
+              )
+              .frame(width: max(6, proxy.size.width * progress))
+          }
+        }
+      }
+      .frame(height: 5.5)
+
+      HStack(spacing: 10) {
+        statDotLabel(
+          color: Color.accentColor,
+          text: L10n.format("Work %d", stats.workdays)
+        )
+        statDotLabel(
+          color: Color.green,
+          text: L10n.format("Rest %d", stats.restDays)
+        )
+        Spacer(minLength: 4)
+        if stats.containsToday {
+          Text(L10n.format("%d left", remaining))
+            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+      }
     }
-    .lineLimit(1)
-    .frame(height: 13)
+    .padding(.horizontal, 9)
+    .padding(.vertical, 7)
+    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
   }
 
-  /// Reads the hovered day when there is one, and falls back to the selected day so the
-  /// row always says something rather than appearing and disappearing under the grid.
+  private func statDotLabel(color: Color, text: String) -> some View {
+    HStack(spacing: 4) {
+      Circle()
+        .fill(color)
+        .frame(width: 5, height: 5)
+      Text(text)
+        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  /// Compact pill strip showing distance to the hovered (or selected) day.
   private var dateDistanceRow: some View {
     let date = hoveredDate ?? selectedDate
+    let distanceText = WorkdayCalculator.distance(from: Date(), to: date, calendar: calendar)
+      .localizedDescription
     return HStack(spacing: 6) {
+      Image(systemName: hoveredDate == nil ? "calendar.circle" : "hand.point.up.left")
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(hoveredDate == nil ? Color.secondary : Color.accentColor)
       Text(distanceDateText(for: date))
         .font(.system(size: 10.5, weight: .semibold))
         .foregroundStyle(hoveredDate == nil ? Color.secondary : Color.primary)
-      Text(
-        WorkdayCalculator.distance(from: Date(), to: date, calendar: calendar)
-          .localizedDescription
-      )
-      .font(.system(size: 10.5))
-      .foregroundStyle(.secondary)
-      Spacer(minLength: 0)
+      Spacer(minLength: 4)
       if let tag = holidayTag(for: date, scheme: workdayScheme, calendar: calendar) {
         Text(tag)
-          .font(.system(size: 9.5, weight: .semibold))
-          .foregroundStyle(Color.accentColor)
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(.green)
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
+          .background(Color.green.opacity(0.13), in: Capsule())
       }
+      Text(distanceText)
+        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+        .foregroundStyle(Color.accentColor)
+        .padding(.horizontal, 6.5)
+        .padding(.vertical, 2)
+        .background(Color.accentColor.opacity(0.13), in: Capsule())
     }
     .lineLimit(1)
-    .frame(height: 14)
+    .frame(height: 18)
+  }
+
+  private func makeHoverContent(for day: CalendarDayPresentation) -> CalendarDayHoverContent {
+    let holidayKind: ChineseHolidaySchedule.DayKind? = workdayScheme == .chineseStatutory
+      ? ChineseHolidaySchedule.kind(of: day.date, calendar: calendar)
+      : nil
+    let holidayBadgeText: String? = holidayKind.map { kind in
+      switch kind {
+      case .holiday: return L10n.format("%@ · Holiday", kind.name)
+      case .makeupWorkday: return L10n.format("%@ · Makeup workday", kind.name)
+      }
+    }
+    let isMakeup: Bool = {
+      if case .makeupWorkday = holidayKind { return true }
+      return false
+    }()
+    return CalendarDayHoverContent(
+      date: day.date,
+      dateTitle: distanceDateText(for: day.date),
+      distanceText: WorkdayCalculator.distance(from: Date(), to: day.date, calendar: calendar)
+        .localizedDescription,
+      lunarText: day.lunar?.fullText,
+      festivalBadge: day.lunar?.festival?.title ?? day.solarTerm?.title,
+      holidayBadge: holidayBadgeText,
+      isMakeupWorkday: isMakeup,
+      events: day.events,
+      timeZone: timeZone
+    )
   }
 
   private var calendar: Calendar {

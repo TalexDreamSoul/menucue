@@ -104,6 +104,12 @@ final class AppModel: ObservableObject {
     /// Shared live network quality & Wi-Fi AWDL conflict state, fed by both the alert
     /// monitor and on-demand Dashboard/Status checks.
     let networkHealthService = NetworkHealthService()
+    /// Event-driven SMC battery charge limit & thermal guard controller.
+    let chargeLimitService: BatteryChargeLimitService
+    /// Native in-process AI Agent & long-build guard with automatic Keep-Awake & remote push.
+    let agentGuardService = AgentGuardService()
+    /// Restrained, zero-idle-CPU Notch Cue & drag-to-top File Shelf controller.
+    let notchCueController = NotchCueController()
     let notificationConfigurationService: NotificationConfigurationService
     let notificationRuntimeStore: NotificationRuntimeStore
     let notificationDeliveryDispatcher: NotificationDeliveryDispatcher
@@ -169,6 +175,9 @@ final class AppModel: ObservableObject {
         let resolvedQuickActionService = quickActionService
             ?? QuickActionService(appearanceService: appearanceService)
         self.quickActionService = resolvedQuickActionService
+        self.chargeLimitService = BatteryChargeLimitService(
+            helper: resolvedQuickActionService.powerHelperManager
+        )
         self.trackpadGestureService = trackpadGestureService
             ?? TrackpadGestureService(quickActionService: resolvedQuickActionService)
         self.hotkeyService = hotkeyService ?? HotkeyService()
@@ -208,6 +217,33 @@ final class AppModel: ObservableObject {
             self?.refreshCalendarData()
         }
         configureNotificationServices(settings.notificationSettings)
+        self.notchCueController.apply(settings: settings.notchCueSettings)
+        self.chargeLimitService.configure(
+            settings: settings.chargeLimitSettings,
+            onSettingsMutation: { [weak self] mutate in
+                self?.updateSettings { settings in
+                    var updated = settings.chargeLimitSettings
+                    mutate(&updated)
+                    settings.chargeLimitSettings = updated.normalized
+                }
+            },
+            onCue: { [weak self] title, detail, icon, isWarning in
+                self?.notchCueController.present(
+                    event: NotchCueEvent(
+                        title: title,
+                        detail: detail,
+                        systemImage: icon,
+                        tone: isWarning ? .warning : .teal
+                    )
+                )
+            }
+        )
+        self.agentGuardService.configure(
+            settings: settings.agentGuardSettings,
+            onEvent: { [weak self] event in
+                self?.handleAgentGuardEvent(event)
+            }
+        )
         // The service writes, the pane reads: mirroring the refusal is what makes a write
         // that macOS rejected show up in the row that asked for it.
         appearanceService.$systemWriteFailure.assign(to: &$systemAppearanceFailure)
@@ -218,12 +254,18 @@ final class AppModel: ObservableObject {
         reminderScheduler.stop()
         trackpadGestureService.stop()
         hotkeyService.stop()
+        chargeLimitService.stop()
+        agentGuardService.stop()
+        notchCueController.stop()
     }
 
     deinit {
         reminderScheduler.stop()
         trackpadGestureService.stop()
         hotkeyService.stop()
+        chargeLimitService.stop()
+        agentGuardService.stop()
+        notchCueController.stop()
     }
 
     func updateSettings(_ update: (inout AppSettings) -> Void) {
@@ -626,6 +668,9 @@ final class AppModel: ObservableObject {
     private func applySettings(_ nextSettings: AppSettings) {
         let previousTrackpadSettings = settings.trackpadGestureSettings
         let previousHotkeyBindings = settings.registeredHotkeyBindings
+        let previousChargeLimit = settings.chargeLimitSettings
+        let previousAgentGuard = settings.agentGuardSettings
+        let previousNotchCue = settings.notchCueSettings
         let timeZoneChanged = settings.anchorTimeZoneID != nextSettings.anchorTimeZoneID
         settings = nextSettings
         settingsStore.save(nextSettings)
@@ -639,9 +684,84 @@ final class AppModel: ObservableObject {
         if previousHotkeyBindings != nextSettings.registeredHotkeyBindings {
             hotkeyService.apply(bindings: nextSettings.registeredHotkeyBindings)
         }
+        if previousChargeLimit != nextSettings.chargeLimitSettings {
+            chargeLimitService.apply(settings: nextSettings.chargeLimitSettings)
+        }
+        if previousAgentGuard != nextSettings.agentGuardSettings {
+            agentGuardService.apply(settings: nextSettings.agentGuardSettings)
+        }
+        if previousNotchCue != nextSettings.notchCueSettings {
+            notchCueController.apply(settings: nextSettings.notchCueSettings)
+        }
         configureNotificationServices(nextSettings.notificationSettings)
         refreshCalendarData()
+    }
 
+    private func handleAgentGuardEvent(_ event: AgentGuardEvent) {
+        let title: String
+        let icon: String
+        let tone: NotchCueTone
+        switch event.state {
+        case .waitingInput:
+            title = L10n.format("%@ Needs Input", event.agentName)
+            icon = "hand.raised.fill"
+            tone = .warning
+        case .failed:
+            title = L10n.format("%@ Failed", event.agentName)
+            icon = "exclamationmark.triangle.fill"
+            tone = .critical
+        case .completed, .running, .idle:
+            title = L10n.format("%@ Finished", event.agentName)
+            icon = "checkmark.seal.fill"
+            tone = .success
+        }
+
+        var detailParts: [String] = []
+        if let task = event.taskSummary, !task.isEmpty {
+            detailParts.append(task)
+        }
+        if let duration = event.durationSeconds, duration >= 1 {
+            detailParts.append(L10n.format("Ran for %@", AgentGuardService.formatDuration(duration)))
+        }
+        let detail = detailParts.isEmpty
+            ? L10n.string("Auto Keep-Awake released safely.")
+            : detailParts.joined(separator: " · ")
+
+        notchCueController.present(
+            event: NotchCueEvent(
+                id: event.id,
+                title: title,
+                detail: detail,
+                systemImage: icon,
+                tone: tone
+            )
+        )
+
+        let notificationSettings = settings.notificationSettings
+        guard notificationSettings.isGloballyEnabled else { return }
+        let enabledChannels = Set(
+            NotificationChannelKind.allCases.filter { notificationSettings.channel($0).isEnabled }
+        )
+        let channels: Set<NotificationChannelKind> = enabledChannels.isEmpty ? [.system] : enabledChannels
+        let deviceName = notificationSettings.resolvedDeviceName(
+            systemName: Host.current().localizedName
+        )
+        let message = NotificationMessage(
+            eventID: event.id,
+            deviceName: deviceName,
+            ruleID: "agent.guard.\(event.state.rawValue)",
+            state: event.state == .failed ? .alert : .recovery,
+            occurredAt: event.occurredAt,
+            title: "[\(deviceName)] \(title)",
+            body: detail,
+            metric: nil
+        )
+        let store = notificationRuntimeStore
+        let dispatcher = notificationDeliveryDispatcher
+        Task {
+            try? await store.enqueue(message: message, channels: channels)
+            await dispatcher.kick()
+        }
     }
 
     private func configureNotificationServices(_ notificationSettings: NotificationSettings) {

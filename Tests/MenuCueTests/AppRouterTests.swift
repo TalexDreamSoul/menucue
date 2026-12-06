@@ -21,9 +21,9 @@ final class AppRouterTests: XCTestCase {
     XCTAssertEqual(router.dashboardSection, .network)
     XCTAssertEqual(router.route?.value, .dashboard(.network))
 
-    router.openPopover(tab: .actions)
-    XCTAssertEqual(router.popoverTab, .actions)
-    XCTAssertEqual(router.route?.value, .popover(.actions))
+    router.openPopover(tab: .status)
+    XCTAssertEqual(router.popoverTab, .status)
+    XCTAssertEqual(router.route?.value, .popover(.status))
 
     router.openNewEvent()
     XCTAssertEqual(router.route?.value, .newEvent)
@@ -194,8 +194,8 @@ final class AppRouterTests: XCTestCase {
     router.openPopover()
     XCTAssertNil(router.popoverTab)
 
-    router.openPopover(tab: .power)
-    XCTAssertEqual(router.popoverTab, .power)
+    router.openPopover(tab: .calendar)
+    XCTAssertEqual(router.popoverTab, .calendar)
 
     // A view that follows the user's own tab changes writes them straight back.
     router.popoverTab = .status

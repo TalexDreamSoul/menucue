@@ -1,21 +1,40 @@
 import Foundation
 
 enum PopoverTab: String, CaseIterable, Codable, Identifiable {
-  case status
   case calendar
-  case overview
-  case power
-  case actions
+  case status
 
   var id: String { rawValue }
 
+  /// Migrates legacy tab identifiers (`overview`, `power`, `actions`) cleanly onto `.status`
+  /// so previously saved preferences, deep links, and shortcuts keep working seamlessly.
+  static func migrating(rawValue: String) -> PopoverTab? {
+    switch rawValue {
+    case "calendar":
+      return .calendar
+    case "status", "overview", "power", "actions":
+      return .status
+    default:
+      return nil
+    }
+  }
+
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    let raw = try container.decode(String.self)
+    guard let mapped = Self.migrating(rawValue: raw) else {
+      throw DecodingError.dataCorruptedError(
+        in: container,
+        debugDescription: "Unknown PopoverTab rawValue: \(raw)"
+      )
+    }
+    self = mapped
+  }
+
   static func normalizedOrder(rawValues: [String]) -> [PopoverTab] {
     var seen = Set<PopoverTab>()
-    var tabs = rawValues.compactMap(PopoverTab.init(rawValue:)).filter {
+    var tabs = rawValues.compactMap(Self.migrating(rawValue:)).filter {
       seen.insert($0).inserted
-    }
-    if tabs == [.status, .calendar, .power, .actions, .overview] {
-      return allCases
     }
     for tab in allCases where !seen.contains(tab) {
       if let index = allCases.firstIndex(of: tab) {
@@ -25,9 +44,6 @@ enum PopoverTab: String, CaseIterable, Codable, Identifiable {
         tabs.append(tab)
       }
       seen.insert(tab)
-    }
-    if tabs == [.status, .calendar, .power, .actions, .overview] {
-      return allCases
     }
     return tabs
   }

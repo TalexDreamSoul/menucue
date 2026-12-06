@@ -25,7 +25,7 @@ final class PopoverTabOrderTests: XCTestCase {
   }
 
   func testMissingPreferenceUsesProductDefaultOrder() {
-    XCTAssertEqual(store.load().popoverTabOrder, [.status, .calendar, .overview, .power, .actions])
+    XCTAssertEqual(store.load().popoverTabOrder, [.calendar, .status])
   }
 
   func testStoredOrderKeepsKnownTabsOnceAndAppendsMissingTabs() {
@@ -34,24 +34,25 @@ final class PopoverTabOrderTests: XCTestCase {
       forKey: "popoverTabOrder.v1"
     )
 
-    XCTAssertEqual(store.load().popoverTabOrder, [.calendar, .status, .overview, .power, .actions])
+    XCTAssertEqual(store.load().popoverTabOrder, [.calendar, .status])
   }
-  func testLegacyOrderWithOverviewAtEndMigratesToCenter() {
+
+  func testLegacyFiveTabOrderMigratesCleanlyToTwoTabs() {
     defaults.set(
       ["status", "calendar", "power", "actions", "overview"],
       forKey: "popoverTabOrder.v1"
     )
 
-    XCTAssertEqual(store.load().popoverTabOrder, [.status, .calendar, .overview, .power, .actions])
+    XCTAssertEqual(store.load().popoverTabOrder, [.status, .calendar])
   }
 
-  func testLegacyFourTabOrderInsertsOverviewInCenter() {
+  func testLegacyFourTabOrderMigratesCleanlyToTwoTabs() {
     defaults.set(
       ["status", "calendar", "power", "actions"],
       forKey: "popoverTabOrder.v1"
     )
 
-    XCTAssertEqual(store.load().popoverTabOrder, [.status, .calendar, .overview, .power, .actions])
+    XCTAssertEqual(store.load().popoverTabOrder, [.status, .calendar])
   }
 
   func testEmptyStoredOrderCannotHideBuiltInTabs() {
@@ -62,21 +63,21 @@ final class PopoverTabOrderTests: XCTestCase {
 
   func testReorderedTabsRoundTrip() {
     var settings = store.load()
-    settings.movePopoverTabs(fromOffsets: IndexSet(integer: 0), toOffset: 5)
+    settings.movePopoverTabs(fromOffsets: IndexSet(integer: 0), toOffset: 2)
 
     store.save(settings)
 
     XCTAssertEqual(
       SettingsStore(defaults: defaults).load().popoverTabOrder,
-      [.calendar, .overview, .power, .actions, .status]
+      [.status, .calendar]
     )
   }
 
   func testNavigationUsesConfiguredOrderAndWraps() {
-    let order: [PopoverTab] = [.overview, .calendar, .actions, .status, .power]
+    let order: [PopoverTab] = [.status, .calendar]
 
-    XCTAssertEqual(PopoverTab.calendar.moving(by: 1, in: order), .actions)
-    XCTAssertEqual(PopoverTab.power.moving(by: 1, in: order), .overview)
-    XCTAssertEqual(PopoverTab.overview.moving(by: -1, in: order), .power)
+    XCTAssertEqual(PopoverTab.status.moving(by: 1, in: order), .calendar)
+    XCTAssertEqual(PopoverTab.calendar.moving(by: 1, in: order), .status)
+    XCTAssertEqual(PopoverTab.status.moving(by: -1, in: order), .calendar)
   }
 }

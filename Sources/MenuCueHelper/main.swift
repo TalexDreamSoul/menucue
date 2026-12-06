@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import IOKit
 import Security
 import MenuCueHelperProtocol
 
@@ -49,11 +50,282 @@ private enum HelperError: LocalizedError {
 private enum HelperPreferenceKey {
   static let managesSleepDisabled = "managesSleepDisabled"
   static let previousSleepDisabled = "previousSleepDisabled"
+  static let managesChargeInhibit = "managesChargeInhibit"
+}
+
+/// Safe, multi-generation AppleSMC battery charge-inhibit controller using an explicit
+/// 80-byte C-ABI packet (immune to Swift struct layout differences).
+///
+/// Supports:
+/// - `CHTE` (4 bytes, Apple Silicon macOS Sequoia 15.5+ / Tahoe 26.x)
+/// - `CH0B` + `CH0C` (1 byte each, Apple Silicon M1–M3)
+/// - `BCLM` (1 byte percentage cap, Intel Macs)
+///
+/// Fails closed and reports an explicit diagnostic on desktop Macs without batteries or
+/// macOS 27+ firmwares that lock third-party SMC charge keys behind private entitlements.
+private final class AppleSMCChargeController {
+  enum Backend: String {
+    case chte = "CHTE"
+    case ch0bCh0c = "CH0B/CH0C"
+    case bclm = "BCLM"
+  }
+
+  private struct SMCPacket {
+    var raw = [UInt8](repeating: 0, count: 80)
+
+    var key: UInt32 {
+      get { raw.withUnsafeBytes { $0.load(fromByteOffset: 0, as: UInt32.self) } }
+      set {
+        var value = newValue
+        withUnsafeBytes(of: &value) { raw.replaceSubrange(0..<4, with: $0) }
+      }
+    }
+
+    var dataSize: UInt32 {
+      get { raw.withUnsafeBytes { $0.load(fromByteOffset: 28, as: UInt32.self) } }
+      set {
+        var value = newValue
+        withUnsafeBytes(of: &value) { raw.replaceSubrange(28..<32, with: $0) }
+      }
+    }
+
+    var dataAttributes: UInt8 { raw[36] }
+    var result: UInt8 { raw[40] }
+
+    var data8: UInt8 {
+      get { raw[42] }
+      set { raw[42] = newValue }
+    }
+
+    var payload: [UInt8] {
+      get { Array(raw[48..<80]) }
+      set {
+        let count = min(newValue.count, 32)
+        for i in 0..<32 {
+          raw[48 + i] = i < count ? newValue[i] : 0
+        }
+      }
+    }
+  }
+
+  private struct KeyInfo {
+    let size: UInt32
+    let attributes: UInt8
+    var isWritable: Bool { (attributes & 0x40) != 0 }
+  }
+
+  private let lock = NSLock()
+  private var connection: io_connect_t = 0
+  private var cachedBackend: Backend?
+  private var hasProbed = false
+
+  deinit {
+    if connection != 0 {
+      IOServiceClose(connection)
+    }
+  }
+
+  func queryState() -> (supported: Bool, inhibited: Bool, backend: String?, reason: String?) {
+    lock.lock()
+    defer { lock.unlock() }
+
+    guard hasInternalBattery() else {
+      return (false, false, nil, "No internal battery detected on this Mac.")
+    }
+    guard let backend = resolveBackend() else {
+      return (
+        false,
+        false,
+        nil,
+        "This Mac's firmware locks third-party SMC charge keys; use System Settings → Battery for macOS native 80% Charge Limit."
+      )
+    }
+    let inhibited = readInhibited(backend: backend) ?? false
+    return (true, inhibited, backend.rawValue, nil)
+  }
+
+  func setInhibited(
+    _ inhibited: Bool,
+    limitPercent: Int
+  ) -> (success: Bool, observedInhibited: Bool, backend: String?, error: String?) {
+    lock.lock()
+    defer { lock.unlock() }
+
+    guard hasInternalBattery() else {
+      return (false, false, nil, "No internal battery detected on this Mac.")
+    }
+    guard let backend = resolveBackend() else {
+      return (
+        false,
+        false,
+        nil,
+        "This Mac's firmware locks third-party SMC charge keys; use System Settings → Battery for macOS native 80% Charge Limit."
+      )
+    }
+
+    let clamped = ChargeLimitCommand.clampedLimitPercent(limitPercent)
+    let writeSucceeded: Bool
+    switch backend {
+    case .chte:
+      let bytes: [UInt8] = inhibited ? [0x01, 0x00, 0x00, 0x00] : [0x00, 0x00, 0x00, 0x00]
+      writeSucceeded = writeKey("CHTE", bytes: bytes)
+    case .ch0bCh0c:
+      let byte: UInt8 = inhibited ? 0x02 : 0x00
+      let okB = writeKey("CH0B", bytes: [byte])
+      let okC = writeKey("CH0C", bytes: [byte])
+      writeSucceeded = okB && okC
+    case .bclm:
+      let targetByte = UInt8(inhibited ? clamped : 100)
+      writeSucceeded = writeKey("BCLM", bytes: [targetByte])
+    }
+
+    let observed = readInhibited(backend: backend) ?? false
+    guard writeSucceeded else {
+      return (
+        false,
+        observed,
+        backend.rawValue,
+        "AppleSMC rejected the charge-control write on \(backend.rawValue)."
+      )
+    }
+    guard observed == inhibited else {
+      return (
+        false,
+        observed,
+        backend.rawValue,
+        "AppleSMC did not retain the requested charge state on \(backend.rawValue)."
+      )
+    }
+    return (true, observed, backend.rawValue, nil)
+  }
+
+  private func hasInternalBattery() -> Bool {
+    let service = IOServiceGetMatchingService(
+      kIOMainPortDefault,
+      IOServiceMatching("AppleSmartBattery")
+    )
+    guard service != 0 else { return false }
+    IOObjectRelease(service)
+    return true
+  }
+
+  private func resolveBackend() -> Backend? {
+    if hasProbed { return cachedBackend }
+    hasProbed = true
+    guard openIfNeeded() else { return nil }
+
+    if let info = keyInfo("CHTE"), info.size == 4, info.isWritable {
+      cachedBackend = .chte
+      return .chte
+    }
+    if let b = keyInfo("CH0B"), let c = keyInfo("CH0C"),
+      b.size == 1, c.size == 1, b.isWritable, c.isWritable
+    {
+      cachedBackend = .ch0bCh0c
+      return .ch0bCh0c
+    }
+    if let info = keyInfo("BCLM"), info.size == 1, info.isWritable {
+      cachedBackend = .bclm
+      return .bclm
+    }
+    cachedBackend = nil
+    return nil
+  }
+
+  private func readInhibited(backend: Backend) -> Bool? {
+    switch backend {
+    case .chte:
+      guard let bytes = readKey("CHTE", size: 4), bytes.count == 4 else { return nil }
+      return bytes[0] != 0
+    case .ch0bCh0c:
+      guard let b = readKey("CH0B", size: 1)?.first,
+        let c = readKey("CH0C", size: 1)?.first
+      else { return nil }
+      return b != 0 || c != 0
+    case .bclm:
+      guard let value = readKey("BCLM", size: 1)?.first else { return nil }
+      return value < 100
+    }
+  }
+
+  private func openIfNeeded() -> Bool {
+    if connection != 0 { return true }
+    let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+    guard service != 0 else { return false }
+    defer { IOObjectRelease(service) }
+    var handle: io_connect_t = 0
+    guard IOServiceOpen(service, mach_task_self_, 0, &handle) == KERN_SUCCESS else {
+      return false
+    }
+    connection = handle
+    return true
+  }
+
+  private func call(_ input: SMCPacket) -> SMCPacket? {
+    guard openIfNeeded() else { return nil }
+    var output = SMCPacket()
+    var outputSize = 80
+    let kr = input.raw.withUnsafeBytes { inPtr in
+      output.raw.withUnsafeMutableBytes { outPtr in
+        IOConnectCallStructMethod(
+          connection,
+          2,
+          inPtr.baseAddress!,
+          80,
+          outPtr.baseAddress!,
+          &outputSize
+        )
+      }
+    }
+    guard kr == KERN_SUCCESS, output.result == 0 else { return nil }
+    return output
+  }
+
+  private func keyInfo(_ key: String) -> KeyInfo? {
+    guard let code = Self.fourCC(key) else { return nil }
+    var packet = SMCPacket()
+    packet.key = code
+    packet.data8 = 9 // kSMCGetKeyInfo
+    guard let output = call(packet), output.dataSize > 0, output.dataSize <= 32 else {
+      return nil
+    }
+    return KeyInfo(size: output.dataSize, attributes: output.dataAttributes)
+  }
+
+  private func readKey(_ key: String, size: UInt32) -> [UInt8]? {
+    guard let code = Self.fourCC(key) else { return nil }
+    var packet = SMCPacket()
+    packet.key = code
+    packet.dataSize = size
+    packet.data8 = 5 // kSMCReadKey
+    guard let output = call(packet) else { return nil }
+    return Array(output.payload.prefix(Int(size)))
+  }
+
+  private func writeKey(_ key: String, bytes: [UInt8]) -> Bool {
+    guard let code = Self.fourCC(key), !bytes.isEmpty, bytes.count <= 32 else { return false }
+    var packet = SMCPacket()
+    packet.key = code
+    packet.dataSize = UInt32(bytes.count)
+    packet.data8 = 6 // kSMCWriteKey
+    packet.payload = bytes
+    return call(packet) != nil
+  }
+
+  private static func fourCC(_ key: String) -> UInt32? {
+    let utf8 = Array(key.utf8)
+    guard utf8.count == 4 else { return nil }
+    return (UInt32(utf8[0]) << 24)
+      | (UInt32(utf8[1]) << 16)
+      | (UInt32(utf8[2]) << 8)
+      | UInt32(utf8[3])
+  }
 }
 
 private final class PowerHelperService: NSObject, PowerHelperProtocol {
   private let defaults =
     UserDefaults(suiteName: PowerHelperConstants.daemonLabel) ?? .standard
+  private let chargeController = AppleSMCChargeController()
 
   func queryProtocolInfo(reply: @escaping (Int, UInt64) -> Void) {
     reply(
@@ -233,10 +505,45 @@ private final class PowerHelperService: NSObject, PowerHelperProtocol {
     }
   }
 
+  func queryChargeLimitState(
+    reply: @escaping (Bool, Bool, String?, String?) -> Void
+  ) {
+    guard getuid() == 0 else {
+      reply(false, false, nil, HelperError.notRoot.localizedDescription)
+      return
+    }
+    let state = chargeController.queryState()
+    reply(state.supported, state.inhibited, state.backend, state.reason)
+  }
+
+  func setChargeInhibited(
+    _ inhibited: Bool,
+    limitPercent: Int,
+    reply: @escaping (Bool, Bool, String?, String?) -> Void
+  ) {
+    guard getuid() == 0 else {
+      reply(false, false, nil, HelperError.notRoot.localizedDescription)
+      return
+    }
+    let result = chargeController.setInhibited(inhibited, limitPercent: limitPercent)
+    if result.success {
+      if inhibited {
+        defaults.set(true, forKey: HelperPreferenceKey.managesChargeInhibit)
+      } else {
+        defaults.removeObject(forKey: HelperPreferenceKey.managesChargeInhibit)
+      }
+    }
+    reply(result.success, result.observedInhibited, result.backend, result.error)
+  }
+
   func prepareForRemoval(
     reply: @escaping (Bool, Bool, Bool, String?) -> Void
   ) {
     respond(reply: reply) {
+      if self.defaults.bool(forKey: HelperPreferenceKey.managesChargeInhibit) {
+        _ = self.chargeController.setInhibited(false, limitPercent: 100)
+        self.defaults.removeObject(forKey: HelperPreferenceKey.managesChargeInhibit)
+      }
       if self.defaults.bool(forKey: HelperPreferenceKey.managesSleepDisabled) {
         let previousValue = self.defaults.bool(
           forKey: HelperPreferenceKey.previousSleepDisabled

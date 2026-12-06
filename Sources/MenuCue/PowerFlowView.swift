@@ -1,148 +1,90 @@
 import SwiftUI
 
-/// AlDente-style power-path diagram for the Battery Flow card: ribbons between an
-/// adapter node, a battery node, and the system node, with thickness tracking watts
-/// and a warm gradient glowing along the flow direction. Rendered only when
-/// `PowerFlowState.make` classified live telemetry; the card keeps its flat bar
-/// otherwise.
+/// Redesigned obsidian-glass power-path diagram for the Battery Flow card.
+///
+/// Renders proportional Sankey energy ribbons between Adapter, Battery, and System
+/// with distinct semantic palettes per path (amber for AC supply, emerald-teal for
+/// charging, fresh green for battery draw, rose-amber for battery assist), a visible
+/// standby bypass state when AC powers the Mac directly, live telemetry pills (PD
+/// voltage, battery thermistor temperature, charge limit shield), and strict zero-CPU
+/// animation pausing whenever the popover is hidden.
 struct PowerFlowView: View {
   let state: PowerFlowState
+  var batteryPercentage: Int? = nil
+  var telemetry: PowerTelemetry? = nil
+  var chargeLimitPercent: Int? = nil
+  var isChargeInhibited: Bool = false
 
   @Environment(\.menuCueMotion) private var motion
+  @Environment(\.colorScheme) private var colorScheme
   @ObservedObject private var popoverPresentation = PopoverPresentationState.shared
 
-  private static let diagramHeight: CGFloat = 96
-  private static let nodeWidth: CGFloat = 44
-  private static let minimumRibbonThickness: CGFloat = 11
-  private static let edgeInset: CGFloat = 4
-  /// Split ribbons almost touch where they share a trunk edge…
-  private static let trunkGap: CGFloat = 3
-  /// …and only claim this share of the available height, so the pinned-apart far
-  /// ends open a widening dark wedge between the streams — the split reading.
-  private static let bandBudget: CGFloat = 0.8
-  /// Chips are fixed-size and centered on their stream; thickness alone carries the
-  /// wattage signal, and a band may stand taller than its chip (as in the reference).
-  private static let plugChipHeight: CGFloat = 50
-  private static let systemChipHeight: CGFloat = 44
-  private static let batteryChipHeight: CGFloat = 36
-  /// Minimum seam between two chips sharing a column when their streams pull the
-  /// fixed-size cards together.
-  private static let chipGap: CGFloat = 4
-  /// Adapter-fed ribbons glow amber; battery-fed ribbons stay green — the same
-  /// energy-source reading as the card's charge/discharge readout colors. Each pairs
-  /// a saturated body tint with a paler high-brightness core: interpolating toward
-  /// plain white grays the glow out on the dark card, so the core keeps the hue.
+  private static let stageHeight: CGFloat = 112
+  private static let nodeWidth: CGFloat = 56
+  private static let minimumRibbonThickness: CGFloat = 12
+  private static let edgeInset: CGFloat = 8
+  private static let trunkGap: CGFloat = 4
+  private static let bandBudget: CGFloat = 0.78
+  private static let primaryChipHeight: CGFloat = 52
+  private static let secondaryChipHeight: CGFloat = 42
+  private static let chipGap: CGFloat = 6
+  private static let shimmerPeriod: TimeInterval = 2.6
+
   enum RibbonPalette {
+    case adapterSystem
+    case adapterBattery
+    case batterySystem
+    case batteryAssist
+
+    var startColor: Color {
+      switch self {
+      case .adapterSystem: return Color(red: 0.96, green: 0.62, blue: 0.04)
+      case .adapterBattery: return Color(red: 0.06, green: 0.73, blue: 0.51)
+      case .batterySystem: return Color(red: 0.13, green: 0.77, blue: 0.37)
+      case .batteryAssist: return Color(red: 0.96, green: 0.25, blue: 0.37)
+      }
+    }
+
+    var endColor: Color {
+      switch self {
+      case .adapterSystem: return Color(red: 0.98, green: 0.75, blue: 0.14)
+      case .adapterBattery: return Color(red: 0.20, green: 0.83, blue: 0.60)
+      case .batterySystem: return Color(red: 0.29, green: 0.87, blue: 0.50)
+      case .batteryAssist: return Color(red: 0.98, green: 0.45, blue: 0.28)
+      }
+    }
+
+    var coreGlow: Color {
+      switch self {
+      case .adapterSystem: return Color(red: 1.0, green: 0.93, blue: 0.68)
+      case .adapterBattery: return Color(red: 0.76, green: 0.99, blue: 0.90)
+      case .batterySystem: return Color(red: 0.80, green: 0.99, blue: 0.86)
+      case .batteryAssist: return Color(red: 1.0, green: 0.82, blue: 0.85)
+      }
+    }
+  }
+
+  private enum NodeRole {
     case adapter
-    case battery
+    case battery(resting: Bool)
+    case system
 
-    var tint: Color {
+    var accent: Color {
       switch self {
-      case .adapter: return Color(hue: 0.12, saturation: 0.85, brightness: 1.0)
-      case .battery: return Color(hue: 0.36, saturation: 0.72, brightness: 0.92)
-      }
-    }
-
-    var core: Color {
-      switch self {
-      case .adapter: return Color(hue: 0.125, saturation: 0.42, brightness: 1.0)
-      case .battery: return Color(hue: 0.36, saturation: 0.34, brightness: 0.98)
+      case .adapter: return Color(red: 0.96, green: 0.65, blue: 0.12)
+      case .battery(let resting): return resting ? .teal : Color(red: 0.16, green: 0.78, blue: 0.46)
+      case .system: return Color(red: 0.22, green: 0.58, blue: 0.98)
       }
     }
   }
-  private static let shimmerPeriod: TimeInterval = 3
-
-  var body: some View {
-    Group {
-      if let frameInterval = motion.continuousFrameInterval {
-        // Paused while the popover is hidden: NSPopover keeps its content view
-        // controller alive after close.
-        TimelineView(
-          .animation(
-            minimumInterval: frameInterval,
-            paused: !popoverPresentation.isVisible)
-        ) { context in
-          diagram(
-            shimmerPhase: context.date.timeIntervalSinceReferenceDate
-              .truncatingRemainder(dividingBy: Self.shimmerPeriod) / Self.shimmerPeriod)
-        }
-      } else {
-        diagram(shimmerPhase: nil)
-      }
-    }
-    .frame(height: Self.diagramHeight)
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(accessibilitySummary)
-  }
-
-  // MARK: - Composition
-
-  private func diagram(shimmerPhase: Double?) -> some View {
-    GeometryReader { proxy in
-      let plan = plan(in: proxy.size)
-      ZStack(alignment: .topLeading) {
-        ForEach(plan.ribbons) { ribbon in
-          let shape = RibbonShape(
-            startX: ribbon.start.x, endX: ribbon.end.x,
-            startY: ribbon.start.y, startThickness: ribbon.startThickness,
-            endY: ribbon.end.y, endThickness: ribbon.endThickness)
-          shape.fill(Self.gradient(for: ribbon.palette))
-          if let shimmerPhase {
-            shape.fill(Self.shimmer(phase: shimmerPhase, palette: ribbon.palette))
-          }
-        }
-        ForEach(plan.nodes) { node in
-          chip(for: node)
-            .frame(width: node.frame.width, height: node.frame.height)
-            .position(x: node.frame.midX, y: node.frame.midY)
-        }
-        ForEach(plan.ribbons) { ribbon in
-          wattageLabel(ribbon.watts)
-            .position(
-              x: (ribbon.start.x + ribbon.end.x) / 2,
-              y: (ribbon.start.y + ribbon.end.y) / 2)
-        }
-      }
-      .animation(motion.barAnimation, value: state)
-    }
-  }
-
-  private func chip(for node: FlowNode) -> some View {
-    RoundedRectangle(cornerRadius: 10, style: .continuous)
-      .fill(Color.primary.opacity(0.06))
-      .overlay(
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-          .stroke(Color.primary.opacity(0.07), lineWidth: 1)
-      )
-      .overlay(
-        VStack(spacing: 2) {
-          Image(systemName: node.symbol)
-            .font(.system(size: 14, weight: .medium))
-          if let caption = node.caption {
-            Text(caption)
-              .font(.system(size: 9, weight: .semibold, design: .rounded))
-              .monospacedDigit()
-              .foregroundStyle(.secondary)
-          }
-        }
-      )
-      .help(node.title)
-  }
-
-  private func wattageLabel(_ watts: Double) -> some View {
-    Text(String(format: "%.2f W", watts))
-      .font(.system(size: 12, weight: .semibold, design: .rounded))
-      .monospacedDigit()
-      .shadow(color: .black.opacity(0.25), radius: 2)
-      .menuCueNumericTransition(value: watts, importance: .primary)
-  }
-
-  // MARK: - Layout
 
   private struct FlowNode: Identifiable {
     let id: String
+    let role: NodeRole
     let symbol: String
-    let caption: String?
+    let label: String
+    let value: String?
+    let badge: String?
     let title: String
     var frame: CGRect
   }
@@ -151,190 +93,780 @@ struct PowerFlowView: View {
     let id: String
     let watts: Double
     let palette: RibbonPalette
-    /// Center of the edge segment the ribbon attaches to, on each side.
     let start: CGPoint
     let startThickness: CGFloat
     let end: CGPoint
     let endThickness: CGFloat
   }
 
-  private func plan(in size: CGSize) -> (nodes: [FlowNode], ribbons: [FlowRibbon]) {
+  private struct BypassArc {
+    let start: CGPoint
+    let end: CGPoint
+    let badgeText: String
+  }
+
+  private var isChargeHoldVisible: Bool {
+    if isChargeInhibited { return true }
+    if case .directSupply = state,
+       telemetry?.isSystemChargeHoldActive == true,
+       let pct = batteryPercentage, pct < 99
+    {
+      return true
+    }
+    return false
+  }
+
+  var body: some View {
+    VStack(spacing: 6) {
+      headerStrip
+
+      Group {
+        if let frameInterval = motion.continuousFrameInterval {
+          TimelineView(
+            .animation(
+              minimumInterval: frameInterval,
+              paused: !popoverPresentation.isVisible
+            )
+          ) { context in
+            stageCanvas(
+              shimmerPhase: context.date.timeIntervalSinceReferenceDate
+                .truncatingRemainder(dividingBy: Self.shimmerPeriod) / Self.shimmerPeriod
+            )
+          }
+        } else {
+          stageCanvas(shimmerPhase: nil)
+        }
+      }
+      .frame(height: Self.stageHeight)
+
+      footerTelemetryStrip
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(accessibilitySummary)
+  }
+
+  // MARK: - Header Mode Strip
+
+  private var headerStrip: some View {
+    HStack(spacing: 6) {
+      HStack(spacing: 5) {
+        Circle()
+          .fill(modeAccentColor)
+          .frame(width: 6, height: 6)
+          .shadow(color: modeAccentColor.opacity(0.65), radius: 3)
+        Text(modeHeadline)
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+      }
+
+      Spacer(minLength: 4)
+
+      HStack(spacing: 4) {
+        if let badge = chargeLimitChipText {
+          telemetryPill(badge, icon: "shield.lefthalf.filled", tint: .teal)
+        }
+        if case .onBattery = state {
+          EmptyView()
+        } else if let voltage = telemetry?.adapterVoltageVolts, voltage >= 4.0 {
+          telemetryPill(String(format: "%.1fV", voltage), icon: nil, tint: .orange)
+        }
+        if let temp = telemetry?.temperatureCelsius {
+          telemetryPill(
+            String(format: "%.1f°C", temp),
+            icon: nil,
+            tint: temp >= 42 ? .red : (temp >= 38 ? .orange : .secondary)
+          )
+        }
+      }
+    }
+  }
+
+  private func telemetryPill(_ text: String, icon: String?, tint: Color) -> some View {
+    HStack(spacing: 3) {
+      if let icon {
+        Image(systemName: icon)
+          .font(.system(size: 8, weight: .semibold))
+      }
+      Text(text)
+        .font(.system(size: 9, weight: .semibold, design: .rounded))
+        .monospacedDigit()
+    }
+    .foregroundStyle(tint == .secondary ? Color.secondary : tint)
+    .padding(.horizontal, 5.5)
+    .padding(.vertical, 2)
+    .background(
+      (tint == .secondary ? Color.primary.opacity(0.06) : tint.opacity(0.14)),
+      in: Capsule()
+    )
+  }
+
+  private var modeHeadline: String {
+    switch state {
+    case .charging:
+      return L10n.string("Charging · Split Supply")
+    case .directSupply:
+      if isChargeHoldVisible {
+        return L10n.string("Direct AC · Charge Hold")
+      }
+      return L10n.string("Direct AC · Battery Resting")
+    case .batteryAssist:
+      return L10n.string("Battery Assist · High Load")
+    case .onBattery:
+      return L10n.string("On Battery Power")
+    }
+  }
+
+  private var modeAccentColor: Color {
+    switch state {
+    case .charging: return Color(red: 0.06, green: 0.73, blue: 0.51)
+    case .directSupply: return isChargeHoldVisible ? .teal : Color(red: 0.96, green: 0.65, blue: 0.12)
+    case .batteryAssist: return Color(red: 0.96, green: 0.25, blue: 0.37)
+    case .onBattery: return Color(red: 0.13, green: 0.77, blue: 0.37)
+    }
+  }
+
+  private var chargeLimitChipText: String? {
+    if let limit = chargeLimitPercent {
+      return L10n.format("Cap %d%%", limit)
+    }
+    if isChargeHoldVisible, let pct = batteryPercentage {
+      return L10n.format("Hold %d%%", pct)
+    }
+    return nil
+  }
+
+  // MARK: - Sankey Stage
+
+  private func stageCanvas(shimmerPhase: Double?) -> some View {
+    GeometryReader { proxy in
+      let layout = plan(in: proxy.size)
+      ZStack(alignment: .topLeading) {
+        stageBackdrop
+
+        if let bypass = layout.bypass {
+          bypassOverlay(bypass)
+        }
+
+        ForEach(layout.ribbons) { ribbon in
+          let shape = RibbonShape(
+            startX: ribbon.start.x, endX: ribbon.end.x,
+            startY: ribbon.start.y, startThickness: ribbon.startThickness,
+            endY: ribbon.end.y, endThickness: ribbon.endThickness
+          )
+          // Soft under-glow layer
+          shape
+            .fill(Self.haloGradient(for: ribbon.palette))
+            .blur(radius: 4)
+            .opacity(colorScheme == .dark ? 0.55 : 0.30)
+
+          // Core saturated energy band
+          shape.fill(Self.ribbonGradient(for: ribbon.palette))
+
+          // Hairline specular top edge
+          RibbonEdgeShape(
+            startX: ribbon.start.x, endX: ribbon.end.x,
+            startY: ribbon.start.y - ribbon.startThickness / 2,
+            endY: ribbon.end.y - ribbon.endThickness / 2
+          )
+          .stroke(
+            ribbon.palette.coreGlow.opacity(colorScheme == .dark ? 0.42 : 0.28),
+            lineWidth: 0.75
+          )
+
+          if let shimmerPhase {
+            shape.fill(Self.shimmer(phase: shimmerPhase, palette: ribbon.palette))
+
+            // Traveling energy pulse dot along the center S-curve
+            let pulsePoint = Self.cubicPoint(
+              t: shimmerPhase,
+              start: ribbon.start,
+              end: ribbon.end
+            )
+            let pulseAlpha = pow(sin(.pi * shimmerPhase), 1.6)
+            Circle()
+              .fill(ribbon.palette.coreGlow.opacity(0.9 * pulseAlpha))
+              .frame(width: 5, height: 5)
+              .shadow(color: ribbon.palette.coreGlow.opacity(0.8), radius: 3)
+              .position(pulsePoint)
+          }
+        }
+
+        ForEach(layout.nodes) { node in
+          nodeCard(for: node)
+            .frame(width: node.frame.width, height: node.frame.height)
+            .position(x: node.frame.midX, y: node.frame.midY)
+        }
+
+        ForEach(layout.ribbons) { ribbon in
+          wattageBadge(ribbon.watts, palette: ribbon.palette)
+            .position(
+              x: (ribbon.start.x + ribbon.end.x) / 2,
+              y: (ribbon.start.y + ribbon.end.y) / 2
+            )
+        }
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+      .animation(motion.barAnimation, value: state)
+    }
+  }
+
+  private var stageBackdrop: some View {
+    let dark = colorScheme == .dark
+    return RoundedRectangle(cornerRadius: 11, style: .continuous)
+      .fill(
+        LinearGradient(
+          colors: dark
+            ? [Color(white: 0.09), Color(white: 0.06)]
+            : [Color.primary.opacity(0.045), Color.primary.opacity(0.025)],
+          startPoint: .topLeading,
+          endPoint: .bottomTrailing
+        )
+      )
+      .overlay(
+        Canvas { context, size in
+          let step: CGFloat = 14
+          let dotColor = dark ? Color.white.opacity(0.05) : Color.black.opacity(0.045)
+          var x: CGFloat = 10
+          while x < size.width - 6 {
+            var y: CGFloat = 10
+            while y < size.height - 6 {
+              context.fill(
+                Path(ellipseIn: CGRect(x: x, y: y, width: 1.2, height: 1.2)),
+                with: .color(dotColor)
+              )
+              y += step
+            }
+            x += step
+          }
+        }
+        .allowsHitTesting(false)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
+          .stroke(
+            LinearGradient(
+              colors: [
+                Color.primary.opacity(dark ? 0.14 : 0.10),
+                Color.primary.opacity(dark ? 0.05 : 0.04),
+              ],
+              startPoint: .top,
+              endPoint: .bottom
+            ),
+            lineWidth: 0.75
+          )
+      )
+  }
+
+  private func bypassOverlay(_ bypass: BypassArc) -> some View {
+    ZStack {
+      RibbonEdgeShape(
+        startX: bypass.start.x,
+        endX: bypass.end.x,
+        startY: bypass.start.y,
+        endY: bypass.end.y
+      )
+      .stroke(
+        Color.teal.opacity(0.45),
+        style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: [3, 3.5])
+      )
+
+      Text(bypass.badgeText)
+        .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+        .foregroundStyle(.teal)
+        .padding(.horizontal, 5.5)
+        .padding(.vertical, 2)
+        .background(
+          colorScheme == .dark ? Color(white: 0.10).opacity(0.92) : Color(nsColor: .windowBackgroundColor).opacity(0.92),
+          in: Capsule()
+        )
+        .overlay(Capsule().stroke(Color.teal.opacity(0.35), lineWidth: 0.6))
+        .position(
+          x: (bypass.start.x + bypass.end.x) / 2,
+          y: (bypass.start.y + bypass.end.y) / 2
+        )
+    }
+  }
+
+  private func nodeCard(for node: FlowNode) -> some View {
+    let dark = colorScheme == .dark
+    let isResting: Bool = {
+      if case .battery(let resting) = node.role { return resting }
+      return false
+    }()
+    let accent = node.role.accent
+    return RoundedRectangle(cornerRadius: 9, style: .continuous)
+      .fill(
+        dark
+          ? Color(white: isResting ? 0.11 : 0.13).opacity(isResting ? 0.85 : 0.96)
+          : Color(nsColor: .controlBackgroundColor).opacity(isResting ? 0.78 : 0.96)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+          .stroke(
+            accent.opacity(isResting ? 0.28 : (dark ? 0.42 : 0.34)),
+            lineWidth: isResting ? 0.75 : 1
+          )
+      )
+      .overlay(
+        VStack(spacing: 2) {
+          HStack(spacing: 2) {
+            Image(systemName: node.symbol)
+              .font(.system(size: 12, weight: .semibold))
+              .foregroundStyle(accent)
+            if let badge = node.badge {
+              Image(systemName: badge)
+                .font(.system(size: 7.5, weight: .bold))
+                .foregroundStyle(.teal)
+            }
+          }
+          if let value = node.value {
+            Text(value)
+              .font(.system(size: 9.5, weight: .bold, design: .rounded))
+              .monospacedDigit()
+              .foregroundStyle(.primary)
+              .lineLimit(1)
+          }
+          Text(node.label)
+            .font(.system(size: 7.5, weight: .medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+        .padding(.horizontal, 3)
+      )
+      .shadow(color: accent.opacity(isResting ? 0.0 : (dark ? 0.16 : 0.08)), radius: 4, y: 1)
+      .help(node.title)
+  }
+
+  private func wattageBadge(_ watts: Double, palette: RibbonPalette) -> some View {
+    let dark = colorScheme == .dark
+    return Text(String(format: "%.1f W", watts))
+      .font(.system(size: 10.5, weight: .bold, design: .rounded))
+      .monospacedDigit()
+      .foregroundStyle(dark ? Color.white : Color.primary)
+      .padding(.horizontal, 7)
+      .padding(.vertical, 2.5)
+      .background(
+        (dark ? Color.black.opacity(0.62) : Color(nsColor: .windowBackgroundColor).opacity(0.86)),
+        in: Capsule()
+      )
+      .overlay(
+        Capsule()
+          .stroke(palette.endColor.opacity(dark ? 0.48 : 0.40), lineWidth: 0.75)
+      )
+      .shadow(color: Color.black.opacity(dark ? 0.35 : 0.10), radius: 3, y: 1)
+      .menuCueNumericTransition(value: watts, importance: .primary)
+  }
+
+  // MARK: - Footer Headroom & Health Strip
+
+  @ViewBuilder
+  private var footerTelemetryStrip: some View {
+    let headroom = adapterHeadroom
+    let healthText = batteryHealthSummary
+    if headroom != nil || healthText != nil {
+      HStack(spacing: 8) {
+        if let headroom {
+          HStack(spacing: 5) {
+            GeometryReader { geo in
+              ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.08))
+                Capsule()
+                  .fill(
+                    LinearGradient(
+                      colors: headroom.ratio > 0.85
+                        ? [.orange, .red]
+                        : [Color(red: 0.96, green: 0.65, blue: 0.12), Color(red: 0.98, green: 0.80, blue: 0.25)],
+                      startPoint: .leading,
+                      endPoint: .trailing
+                    )
+                  )
+                  .frame(width: max(4, geo.size.width * headroom.ratio))
+              }
+            }
+            .frame(width: 46, height: 4)
+
+            Text(L10n.format("%@ / %dW", String(format: "%.0fW", headroom.used), headroom.rated))
+              .font(.system(size: 9, weight: .medium, design: .rounded))
+              .monospacedDigit()
+              .foregroundStyle(.secondary)
+          }
+        }
+
+        Spacer(minLength: 4)
+
+        if let healthText {
+          Text(healthText)
+            .font(.system(size: 9, weight: .medium, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+        }
+      }
+    }
+  }
+
+  private var adapterHeadroom: (used: Double, rated: Int, ratio: Double)? {
+    switch state {
+    case .charging(let adapterW, _, _, let ratedW?),
+         .directSupply(let adapterW, let ratedW?),
+         .batteryAssist(let adapterW, _, _, let ratedW?):
+      guard ratedW > 0 else { return nil }
+      return (adapterW, ratedW, min(1, max(0, adapterW / Double(ratedW))))
+    default:
+      return nil
+    }
+  }
+
+  private var batteryHealthSummary: String? {
+    var parts: [String] = []
+    if let health = telemetry?.healthPercent {
+      parts.append(L10n.format("Health %d%%", health))
+    }
+    if let cycles = telemetry?.cycleCount {
+      parts.append(L10n.format("%d cycles", cycles))
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+
+  // MARK: - Layout Planner
+
+  private func plan(
+    in size: CGSize
+  ) -> (nodes: [FlowNode], ribbons: [FlowRibbon], bypass: BypassArc?) {
     let height = size.height
-    let rightX = size.width - Self.nodeWidth
-    let startX = Self.nodeWidth
-    let fullThickness = (height - 2 * Self.edgeInset) * Self.bandBudget
+    let leftX: CGFloat = 6
+    let rightX = size.width - Self.nodeWidth - 6
+    let ribbonStartX = leftX + Self.nodeWidth
+    let ribbonEndX = rightX
+    let fullThickness = min(38, (height - 2 * Self.edgeInset) * 0.44)
 
     switch state {
-    case .charging(_, let batteryW, let systemW, let ratedW):
+    case .charging(let adapterW, let batteryW, let systemW, let ratedW):
       let (batteryT, systemT) = bandThicknesses(batteryW, systemW, totalHeight: height)
-      // Trunk: both bands stacked tight, centered on the plug. Far ends: pinned to
-      // the top and bottom edges, so the streams visibly fork.
       let trunkTop = (height - batteryT - systemT - Self.trunkGap) / 2
-      let batteryY = Self.edgeInset + batteryT / 2
-      let systemY = height - Self.edgeInset - systemT / 2
+      let batteryY = Self.edgeInset + Self.secondaryChipHeight / 2 + 2
+      let systemY = height - Self.edgeInset - Self.secondaryChipHeight / 2 - 2
       var battery = batteryNode(
-        symbol: "battery.100percent.bolt", x: rightX, centerY: batteryY, height: height)
-      var system = systemNode(x: rightX, centerY: systemY, height: height)
+        symbol: "battery.100percent.bolt",
+        x: rightX,
+        centerY: batteryY,
+        height: height,
+        resting: false
+      )
+      var system = systemNode(
+        watts: systemW,
+        x: rightX,
+        centerY: systemY,
+        height: height,
+        chipHeight: Self.secondaryChipHeight
+      )
       pushApart(&battery, &system, in: height)
       return (
-        [plugNode(ratedW, centerY: height / 2, height: height), battery, system],
+        [plugNode(ratedW: ratedW, liveW: adapterW, x: leftX, centerY: height / 2, height: height), battery, system],
         [
           FlowRibbon(
-            id: "adapter-battery", watts: batteryW, palette: .adapter,
-            start: CGPoint(x: startX, y: trunkTop + batteryT / 2),
+            id: "adapter-battery", watts: batteryW, palette: .adapterBattery,
+            start: CGPoint(x: ribbonStartX, y: trunkTop + batteryT / 2),
             startThickness: batteryT,
-            end: CGPoint(x: rightX, y: batteryY),
-            endThickness: batteryT),
+            end: CGPoint(x: ribbonEndX, y: battery.frame.midY),
+            endThickness: batteryT
+          ),
           FlowRibbon(
-            id: "adapter-system", watts: systemW, palette: .adapter,
-            start: CGPoint(x: startX, y: trunkTop + batteryT + Self.trunkGap + systemT / 2),
+            id: "adapter-system", watts: systemW, palette: .adapterSystem,
+            start: CGPoint(x: ribbonStartX, y: trunkTop + batteryT + Self.trunkGap + systemT / 2),
             startThickness: systemT,
-            end: CGPoint(x: rightX, y: systemY),
-            endThickness: systemT),
-        ]
+            end: CGPoint(x: ribbonEndX, y: system.frame.midY),
+            endThickness: systemT
+          ),
+        ],
+        nil
       )
 
     case .directSupply(let systemW, let ratedW):
+      // Place the active AC -> System stream in the lower-middle band and show the resting
+      // Battery node softly parked at top-right with a dashed bypass line so users immediately
+      // see that wall power is bypassing the battery cleanly.
+      let batteryY = Self.edgeInset + Self.secondaryChipHeight / 2 + 1
+      let systemY = height - Self.edgeInset - Self.secondaryChipHeight / 2 - 1
+      var battery = batteryNode(
+        symbol: isChargeHoldVisible ? "battery.75percent" : "battery.100percent",
+        x: rightX,
+        centerY: batteryY,
+        height: height,
+        resting: true
+      )
+      var system = systemNode(
+        watts: systemW,
+        x: rightX,
+        centerY: systemY,
+        height: height,
+        chipHeight: Self.secondaryChipHeight
+      )
+      pushApart(&battery, &system, in: height)
+      let plug = plugNode(
+        ratedW: ratedW,
+        liveW: systemW,
+        x: leftX,
+        centerY: height / 2,
+        height: height
+      )
+      let bypassLabel = isChargeHoldVisible
+        ? L10n.string("Charge Hold")
+        : L10n.string("Bypass · 0 W")
       return (
-        [plugNode(ratedW, centerY: height / 2, height: height),
-         systemNode(x: rightX, centerY: height / 2, height: height)],
+        [plug, battery, system],
         [
           FlowRibbon(
-            id: "adapter-system", watts: systemW, palette: .adapter,
-            start: CGPoint(x: startX, y: height / 2), startThickness: fullThickness,
-            end: CGPoint(x: rightX, y: height / 2), endThickness: fullThickness)
-        ]
+            id: "adapter-system", watts: systemW, palette: .adapterSystem,
+            start: CGPoint(x: ribbonStartX, y: plug.frame.midY + 6),
+            startThickness: min(28, fullThickness),
+            end: CGPoint(x: ribbonEndX, y: system.frame.midY),
+            endThickness: min(28, fullThickness)
+          )
+        ],
+        BypassArc(
+          start: CGPoint(x: ribbonStartX, y: plug.frame.midY - 12),
+          end: CGPoint(x: ribbonEndX, y: battery.frame.midY),
+          badgeText: bypassLabel
+        )
       )
 
-    case .batteryAssist(let adapterW, let batteryW, _, let ratedW):
-      // Mirror of charging: two sources pinned apart on the left merge into a
-      // centered trunk at the system chip. The system total stays in the
-      // accessibility sentence and the readout row below the diagram.
+    case .batteryAssist(let adapterW, let batteryW, let systemW, let ratedW):
       let (adapterT, batteryT) = bandThicknesses(adapterW, batteryW, totalHeight: height)
       let trunkTop = (height - adapterT - batteryT - Self.trunkGap) / 2
-      let adapterY = Self.edgeInset + adapterT / 2
-      let batteryY = height - Self.edgeInset - batteryT / 2
-      var plug = plugNode(ratedW, centerY: adapterY, height: height)
-      var battery = batteryNode(symbol: "battery.75percent", x: 0, centerY: batteryY, height: height)
+      let adapterY = Self.edgeInset + Self.secondaryChipHeight / 2 + 2
+      let batteryY = height - Self.edgeInset - Self.secondaryChipHeight / 2 - 2
+      var plug = plugNode(
+        ratedW: ratedW,
+        liveW: adapterW,
+        x: leftX,
+        centerY: adapterY,
+        height: height,
+        chipHeight: Self.secondaryChipHeight
+      )
+      var battery = batteryNode(
+        symbol: "battery.50percent",
+        x: leftX,
+        centerY: batteryY,
+        height: height,
+        resting: false
+      )
       pushApart(&plug, &battery, in: height)
+      let system = systemNode(
+        watts: systemW,
+        x: rightX,
+        centerY: height / 2,
+        height: height,
+        chipHeight: Self.primaryChipHeight
+      )
       return (
-        [plug, battery, systemNode(x: rightX, centerY: height / 2, height: height)],
+        [plug, battery, system],
         [
           FlowRibbon(
-            id: "adapter-system", watts: adapterW, palette: .adapter,
-            start: CGPoint(x: startX, y: adapterY),
+            id: "adapter-system", watts: adapterW, palette: .adapterSystem,
+            start: CGPoint(x: ribbonStartX, y: plug.frame.midY),
             startThickness: adapterT,
-            end: CGPoint(x: rightX, y: trunkTop + adapterT / 2),
-            endThickness: adapterT),
+            end: CGPoint(x: ribbonEndX, y: trunkTop + adapterT / 2),
+            endThickness: adapterT
+          ),
           FlowRibbon(
-            id: "battery-system", watts: batteryW, palette: .battery,
-            start: CGPoint(x: startX, y: batteryY),
+            id: "battery-system", watts: batteryW, palette: .batteryAssist,
+            start: CGPoint(x: ribbonStartX, y: battery.frame.midY),
             startThickness: batteryT,
-            end: CGPoint(x: rightX, y: trunkTop + adapterT + Self.trunkGap + batteryT / 2),
-            endThickness: batteryT),
-        ]
+            end: CGPoint(x: ribbonEndX, y: trunkTop + adapterT + Self.trunkGap + batteryT / 2),
+            endThickness: batteryT
+          ),
+        ],
+        nil
       )
 
     case .onBattery(let dischargeW):
+      let battery = batteryNode(
+        symbol: batterySymbol(for: batteryPercentage),
+        x: leftX,
+        centerY: height / 2,
+        height: height,
+        resting: false,
+        chipHeight: Self.primaryChipHeight
+      )
+      let system = systemNode(
+        watts: dischargeW,
+        x: rightX,
+        centerY: height / 2,
+        height: height,
+        chipHeight: Self.primaryChipHeight
+      )
       return (
-        [batteryNode(symbol: "battery.75percent", x: 0, centerY: height / 2, height: height),
-         systemNode(x: rightX, centerY: height / 2, height: height)],
+        [battery, system],
         [
           FlowRibbon(
-            id: "battery-system", watts: dischargeW, palette: .battery,
-            start: CGPoint(x: startX, y: height / 2), startThickness: fullThickness,
-            end: CGPoint(x: rightX, y: height / 2), endThickness: fullThickness)
-        ]
+            id: "battery-system", watts: dischargeW, palette: .batterySystem,
+            start: CGPoint(x: ribbonStartX, y: height / 2),
+            startThickness: fullThickness,
+            end: CGPoint(x: ribbonEndX, y: height / 2),
+            endThickness: fullThickness
+          )
+        ],
+        nil
       )
     }
   }
 
-  /// A fixed-size chip vertically centered on its stream, kept inside the diagram.
   private func chipFrame(x: CGFloat, centerY: CGFloat, chipHeight: CGFloat, in height: CGFloat) -> CGRect {
-    let y = min(max(centerY - chipHeight / 2, 0), height - chipHeight)
+    let y = min(max(centerY - chipHeight / 2, Self.edgeInset), height - chipHeight - Self.edgeInset)
     return CGRect(x: x, y: y, width: Self.nodeWidth, height: chipHeight)
   }
 
-  /// Fixed-size chips center on their own streams, so a thin top stream paired with a
-  /// thick bottom one can drag a column's two chips into each other (worst case:
-  /// assist from a weak adapter — the plug chip pinned at the top while the wide
-  /// battery band pulls its chip up into it). Split the correction between whichever
-  /// column edges still have room; chip heights sum well under the diagram height, so
-  /// the seam always fits.
   private func pushApart(_ top: inout FlowNode, _ bottom: inout FlowNode, in height: CGFloat) {
     let overlap = top.frame.maxY + Self.chipGap - bottom.frame.minY
     guard overlap > 0 else { return }
-    let drop = min(overlap - min(overlap / 2, top.frame.minY), height - bottom.frame.maxY)
-    bottom.frame.origin.y += drop
-    top.frame.origin.y -= min(overlap - drop, top.frame.minY)
+    let drop = min(overlap - min(overlap / 2, top.frame.minY - Self.edgeInset), height - Self.edgeInset - bottom.frame.maxY)
+    bottom.frame.origin.y += max(0, drop)
+    top.frame.origin.y -= min(max(0, overlap - max(0, drop)), max(0, top.frame.minY - Self.edgeInset))
   }
 
-  private func plugNode(_ ratedW: Int?, centerY: CGFloat, height: CGFloat) -> FlowNode {
-    FlowNode(
-      id: "plug", symbol: "powerplug.fill", caption: ratedW.map { "\($0)W" },
+  private func plugNode(
+    ratedW: Int?,
+    liveW: Double,
+    x: CGFloat,
+    centerY: CGFloat,
+    height: CGFloat,
+    chipHeight: CGFloat = primaryChipHeight
+  ) -> FlowNode {
+    let valueText = ratedW.map { "\($0)W" } ?? String(format: "%.0fW", liveW)
+    return FlowNode(
+      id: "plug",
+      role: .adapter,
+      symbol: "powerplug.fill",
+      label: L10n.string("Adapter"),
+      value: valueText,
+      badge: nil,
       title: L10n.string("Adapter"),
-      frame: chipFrame(x: 0, centerY: centerY, chipHeight: Self.plugChipHeight, in: height))
+      frame: chipFrame(x: x, centerY: centerY, chipHeight: chipHeight, in: height)
+    )
   }
 
-  private func batteryNode(symbol: String, x: CGFloat, centerY: CGFloat, height: CGFloat) -> FlowNode {
+  private func batteryNode(
+    symbol: String,
+    x: CGFloat,
+    centerY: CGFloat,
+    height: CGFloat,
+    resting: Bool,
+    chipHeight: CGFloat = secondaryChipHeight
+  ) -> FlowNode {
+    let valueText = batteryPercentage.map { "\($0)%" }
+    let badge = isChargeHoldVisible ? "shield.fill" : nil
+    return FlowNode(
+      id: "battery",
+      role: .battery(resting: resting),
+      symbol: symbol,
+      label: L10n.string("Battery"),
+      value: valueText,
+      badge: badge,
+      title: L10n.string("Battery"),
+      frame: chipFrame(x: x, centerY: centerY, chipHeight: chipHeight, in: height)
+    )
+  }
+
+  private func systemNode(
+    watts: Double,
+    x: CGFloat,
+    centerY: CGFloat,
+    height: CGFloat,
+    chipHeight: CGFloat
+  ) -> FlowNode {
     FlowNode(
-      id: "battery", symbol: symbol, caption: nil, title: L10n.string("Battery"),
-      frame: chipFrame(x: x, centerY: centerY, chipHeight: Self.batteryChipHeight, in: height))
+      id: "system",
+      role: .system,
+      symbol: "laptopcomputer",
+      label: L10n.string("System"),
+      value: String(format: "%.0fW", watts),
+      badge: nil,
+      title: L10n.string("System"),
+      frame: chipFrame(x: x, centerY: centerY, chipHeight: chipHeight, in: height)
+    )
   }
 
-  private func systemNode(x: CGFloat, centerY: CGFloat, height: CGFloat) -> FlowNode {
-    FlowNode(
-      id: "system", symbol: "laptopcomputer", caption: nil, title: L10n.string("System"),
-      frame: chipFrame(x: x, centerY: centerY, chipHeight: Self.systemChipHeight, in: height))
+  private func batterySymbol(for percentage: Int?) -> String {
+    guard let percentage else { return "battery.75percent" }
+    switch percentage {
+    case 85...: return "battery.100percent"
+    case 60..<85: return "battery.75percent"
+    case 35..<60: return "battery.50percent"
+    case 15..<35: return "battery.25percent"
+    default: return "battery.0percent"
+    }
   }
 
-  /// Splits the band budget between two streams purely by watts — a ribbon keeps one
-  /// thickness end to end, so relative width IS the power reading. The floor only
-  /// keeps the thin stream's label legible.
   private func bandThicknesses(
     _ firstWatts: Double, _ secondWatts: Double, totalHeight: CGFloat
   ) -> (CGFloat, CGFloat) {
-    let usable = (totalHeight - 2 * Self.edgeInset - Self.trunkGap) * Self.bandBudget
+    let usable = min(52, (totalHeight - 2 * Self.edgeInset - Self.trunkGap) * Self.bandBudget * 0.65)
     let sum = max(firstWatts + secondWatts, .leastNonzeroMagnitude)
     let proportional = usable * CGFloat(firstWatts / sum)
     let first = min(
-      max(proportional, Self.minimumRibbonThickness), usable - Self.minimumRibbonThickness)
-    return (first, usable - first)
+      max(proportional, Self.minimumRibbonThickness),
+      max(Self.minimumRibbonThickness, usable - Self.minimumRibbonThickness)
+    )
+    return (first, max(Self.minimumRibbonThickness, usable - first))
   }
 
-  // MARK: - Fills
+  // MARK: - Gradients & Cubic Bezier Geometry
 
-  /// The AlDente look: dim at both ends with a bright hot spot left of center, like
-  /// light flowing through smoked glass. The white stop desaturates the core so it
-  /// reads as glow rather than solid pigment.
-  private static func gradient(for palette: RibbonPalette) -> LinearGradient {
-    let tint = palette.tint
-    return LinearGradient(
+  private static func ribbonGradient(for palette: RibbonPalette) -> LinearGradient {
+    LinearGradient(
       stops: [
-        .init(color: tint.opacity(0.10), location: 0),
-        .init(color: tint.opacity(0.80), location: 0.34),
-        .init(color: palette.core.opacity(0.90), location: 0.44),
-        .init(color: tint.opacity(0.30), location: 0.62),
-        .init(color: tint.opacity(0.10), location: 1),
+        .init(color: palette.startColor.opacity(0.28), location: 0.0),
+        .init(color: palette.startColor.opacity(0.86), location: 0.28),
+        .init(color: palette.endColor.opacity(0.92), location: 0.56),
+        .init(color: palette.endColor.opacity(0.42), location: 1.0),
       ],
-      startPoint: .leading, endPoint: .trailing)
+      startPoint: .leading,
+      endPoint: .trailing
+    )
   }
 
-  /// A bright pulse sweeping source → sink as the flow-direction cue. It uses the
-  /// palette's pale core (a tint-colored overlay was invisible on the already-lit
-  /// band) and is narrow, so it reads as a traveling light rather than a general
-  /// brightening. Strength follows sin²(πφ): faded out at both travel ends, so the
-  /// phase wrap never pops.
+  private static func haloGradient(for palette: RibbonPalette) -> LinearGradient {
+    LinearGradient(
+      colors: [palette.startColor.opacity(0.45), palette.endColor.opacity(0.45)],
+      startPoint: .leading,
+      endPoint: .trailing
+    )
+  }
+
   private static func shimmer(phase: Double, palette: RibbonPalette) -> LinearGradient {
-    let strength = 0.55 * pow(sin(.pi * phase), 2)
+    let strength = 0.62 * pow(sin(.pi * phase), 2)
     let center = min(max(phase, 0.001), 0.999)
     return LinearGradient(
       stops: [
-        .init(color: .clear, location: max(0, center - 0.15)),
-        .init(color: palette.core.opacity(strength), location: center),
-        .init(color: .clear, location: min(1, center + 0.15)),
+        .init(color: .clear, location: max(0, center - 0.14)),
+        .init(color: palette.coreGlow.opacity(strength), location: center),
+        .init(color: .clear, location: min(1, center + 0.14)),
       ],
-      startPoint: .leading, endPoint: .trailing)
+      startPoint: .leading,
+      endPoint: .trailing
+    )
+  }
+
+  private static func cubicPoint(t: Double, start: CGPoint, end: CGPoint) -> CGPoint {
+    let u = 1.0 - t
+    let midX = (start.x + end.x) / 2
+    let p0 = start
+    let p1 = CGPoint(x: midX, y: start.y)
+    let p2 = CGPoint(x: midX, y: end.y)
+    let p3 = end
+    let x =
+      u * u * u * p0.x
+      + 3 * u * u * t * p1.x
+      + 3 * u * t * t * p2.x
+      + t * t * t * p3.x
+    let y =
+      u * u * u * p0.y
+      + 3 * u * u * t * p1.y
+      + 3 * u * t * t * p2.y
+      + t * t * t * p3.y
+    return CGPoint(x: x, y: y)
   }
 
   // MARK: - Accessibility
@@ -345,22 +877,21 @@ struct PowerFlowView: View {
     case .charging(_, let batteryW, let systemW, _):
       return L10n.format(
         "Adapter supplying %1$@ to the system and %2$@ to the battery",
-        watts(systemW), watts(batteryW))
+        watts(systemW), watts(batteryW)
+      )
     case .directSupply(let systemW, _):
       return L10n.format("Adapter supplying %1$@ to the system", watts(systemW))
     case .batteryAssist(let adapterW, let batteryW, let systemW, _):
       return L10n.format(
         "System drawing %1$@, %2$@ from the adapter and %3$@ from the battery",
-        watts(systemW), watts(adapterW), watts(batteryW))
+        watts(systemW), watts(adapterW), watts(batteryW)
+      )
     case .onBattery(let dischargeW):
       return L10n.format("Battery supplying %1$@ to the system", watts(dischargeW))
     }
   }
 }
 
-/// The classic Sankey S-curve: a closed path whose top and bottom edges are cubic
-/// Béziers with control points at the horizontal midpoint, so a ribbon leaves its
-/// source edge and meets its sink edge perpendicular to both.
 private struct RibbonShape: Shape {
   var startX: CGFloat
   var endX: CGFloat
@@ -369,8 +900,6 @@ private struct RibbonShape: Shape {
   var endY: CGFloat
   var endThickness: CGFloat
 
-  /// The vertical geometry animates so ribbons reflow between samples; the x
-  /// positions only change with the card width.
   var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
     get { AnimatablePair(AnimatablePair(startY, startThickness), AnimatablePair(endY, endThickness)) }
     set {
@@ -393,13 +922,34 @@ private struct RibbonShape: Shape {
     path.addCurve(
       to: sinkTop,
       control1: CGPoint(x: midX, y: sourceTop.y),
-      control2: CGPoint(x: midX, y: sinkTop.y))
+      control2: CGPoint(x: midX, y: sinkTop.y)
+    )
     path.addLine(to: sinkBottom)
     path.addCurve(
       to: sourceBottom,
       control1: CGPoint(x: midX, y: sinkBottom.y),
-      control2: CGPoint(x: midX, y: sourceBottom.y))
+      control2: CGPoint(x: midX, y: sourceBottom.y)
+    )
     path.closeSubpath()
+    return path
+  }
+}
+
+private struct RibbonEdgeShape: Shape {
+  var startX: CGFloat
+  var endX: CGFloat
+  var startY: CGFloat
+  var endY: CGFloat
+
+  func path(in _: CGRect) -> Path {
+    let midX = (startX + endX) / 2
+    var path = Path()
+    path.move(to: CGPoint(x: startX, y: startY))
+    path.addCurve(
+      to: CGPoint(x: endX, y: endY),
+      control1: CGPoint(x: midX, y: startY),
+      control2: CGPoint(x: midX, y: endY)
+    )
     return path
   }
 }

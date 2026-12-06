@@ -362,7 +362,7 @@ struct OverviewTabView: View {
 
   private var quickActionsCard: some View {
     PopoverCard(title: L10n.string("Quick Actions"), systemImage: "bolt.fill", tint: .yellow) {
-      Button(L10n.string("All")) { router.openPopover(tab: .actions) }
+      Button(L10n.string("All")) { router.openSettings(pane: .actionCenter) }
         .buttonStyle(.plain)
         .font(.system(size: 10, weight: .semibold))
         .foregroundStyle(Color.accentColor)
@@ -373,7 +373,7 @@ struct OverviewTabView: View {
 
   private var batteryFlowWidgetCard: some View {
     PopoverCard(title: L10n.string("Battery Flow"), systemImage: "battery.100percent", tint: .green) {
-      Button(L10n.string("Power")) { router.openPopover(tab: .power) }
+      Button(L10n.string("Power")) { router.openDashboard(section: .power) }
         .buttonStyle(.plain)
         .font(.system(size: 10, weight: .semibold))
         .foregroundStyle(Color.accentColor)
@@ -396,7 +396,14 @@ struct OverviewTabView: View {
           }
         }
         if let flowState = PowerFlowState.make(battery: battery) {
-          PowerFlowView(state: flowState)
+          PowerFlowView(
+            state: flowState,
+            batteryPercentage: battery.percentage,
+            telemetry: battery.telemetry,
+            chargeLimitPercent: model.settings.chargeLimitSettings.isEnabled && !model.settings.chargeLimitSettings.isTopUpActive
+              ? model.settings.chargeLimitSettings.limitPercent : nil,
+            isChargeInhibited: model.quickActionService.powerHelperManager.chargeInhibited
+          )
         } else {
           MetricBar(fraction: Double(battery.percentage) / 100, tint: .green)
         }
@@ -408,7 +415,7 @@ struct OverviewTabView: View {
 
   private var processEnergyWidgetCard: some View {
     PopoverCard(title: L10n.string("Process Energy"), systemImage: "flame.fill", tint: .orange) {
-      Button(L10n.string("All")) { router.openPopover(tab: .power) }
+      Button(L10n.string("All")) { router.openDashboard(section: .power) }
         .buttonStyle(.plain)
         .font(.system(size: 10, weight: .semibold))
         .foregroundStyle(Color.accentColor)

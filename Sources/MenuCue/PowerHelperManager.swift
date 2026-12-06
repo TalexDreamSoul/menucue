@@ -188,6 +188,10 @@ final class PowerHelperManager: ObservableObject {
   @Published private(set) var helperProtocolVersion = 0
   @Published private(set) var helperCapabilities: PowerHelperCapabilities = []
   @Published private(set) var systemTimeZoneIdentifier: String?
+  @Published private(set) var chargeLimitSupported: Bool?
+  @Published private(set) var chargeInhibited = false
+  @Published private(set) var chargeLimitBackend: String?
+  @Published private(set) var chargeLimitUnavailableReason: String?
   @Published private(set) var isWorking = false
   @Published private(set) var lastError: String?
 
@@ -391,6 +395,10 @@ final class PowerHelperManager: ObservableObject {
     helperProtocolVersion >= 3 && helperCapabilities.contains(.processControl)
   }
 
+  var supportsChargeLimit: Bool {
+    helperProtocolVersion >= 4 && helperCapabilities.contains(.chargeLimit)
+  }
+
   func queryProtocolInfo() {
     guard registrationState.isEnabled else {
       clearProtocolInfo()
@@ -418,6 +426,9 @@ final class PowerHelperManager: ObservableObject {
         self.helperCapabilities = PowerHelperCapabilities(rawValue: capabilitiesRawValue)
         if self.supportsSystemTimeZone {
           self.querySystemTimeZone()
+        }
+        if self.supportsChargeLimit {
+          self.queryChargeLimitState()
         }
       }
     }
@@ -564,6 +575,89 @@ final class PowerHelperManager: ObservableObject {
           completion(.success(observed))
         } else {
           completion(.failure(PowerHelperManagerError.operation(message ?? "renice failed.")))
+        }
+      }
+    }
+  }
+
+  func queryChargeLimitState(
+    completion: ((Result<(supported: Bool, inhibited: Bool, backend: String?), Error>) -> Void)? = nil
+  ) {
+    guard registrationState.isEnabled, supportsChargeLimit else {
+      completion?(.failure(PowerHelperManagerError.unavailable(registrationState.detail)))
+      return
+    }
+    let proxy = helperProxy { error in
+      DispatchQueue.main.async {
+        completion?(.failure(error))
+      }
+    }
+    guard let proxy else {
+      completion?(.failure(PowerHelperManagerError.connection(L10n.string("Unable to connect to MenuCueHelper."))))
+      return
+    }
+    proxy.queryChargeLimitState { [weak self] supported, inhibited, backend, reason in
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.chargeLimitSupported = supported
+        self.chargeInhibited = inhibited
+        self.chargeLimitBackend = backend
+        self.chargeLimitUnavailableReason = reason
+        completion?(.success((supported, inhibited, backend)))
+      }
+    }
+  }
+
+  func setChargeInhibited(
+    _ inhibited: Bool,
+    limitPercent: Int,
+    completion: ((Result<Bool, Error>) -> Void)? = nil
+  ) {
+    guard registrationState.isEnabled else {
+      completion?(.failure(PowerHelperManagerError.unavailable(registrationState.detail)))
+      return
+    }
+    guard supportsChargeLimit else {
+      completion?(
+        .failure(
+          PowerHelperManagerError.unavailable(
+            L10n.string("The installed Helper must be refreshed before controlling battery charging.")
+          )
+        )
+      )
+      return
+    }
+    let proxy = helperProxy { error in
+      DispatchQueue.main.async {
+        completion?(.failure(error))
+      }
+    }
+    guard let proxy else {
+      completion?(.failure(PowerHelperManagerError.connection(L10n.string("Unable to connect to MenuCueHelper."))))
+      return
+    }
+    let clamped = ChargeLimitCommand.clampedLimitPercent(limitPercent)
+    proxy.setChargeInhibited(inhibited, limitPercent: clamped) { [weak self] success, observed, backend, errorMessage in
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.chargeInhibited = observed
+        self.chargeLimitBackend = backend
+        if success {
+          self.chargeLimitSupported = true
+          self.chargeLimitUnavailableReason = nil
+          completion?(.success(observed))
+        } else {
+          if let errorMessage, errorMessage.contains("locks third-party SMC") || errorMessage.contains("No internal battery") {
+            self.chargeLimitSupported = false
+            self.chargeLimitUnavailableReason = errorMessage
+          }
+          completion?(
+            .failure(
+              PowerHelperManagerError.operation(
+                errorMessage ?? L10n.string("Charge limit update failed.")
+              )
+            )
+          )
         }
       }
     }
@@ -826,6 +920,10 @@ final class PowerHelperManager: ObservableObject {
     helperProtocolVersion = 0
     helperCapabilities = []
     systemTimeZoneIdentifier = nil
+    chargeLimitSupported = nil
+    chargeInhibited = false
+    chargeLimitBackend = nil
+    chargeLimitUnavailableReason = nil
   }
 
   private func helperProxy(

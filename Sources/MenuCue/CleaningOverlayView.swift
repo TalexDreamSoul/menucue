@@ -19,8 +19,8 @@ enum CleaningSurfaceStyle: String, CaseIterable, Identifiable, Sendable {
   var backgroundColor: Color {
     switch self {
     case .obsidian: return .black
-    case .matte: return Color(red: 0.085, green: 0.095, blue: 0.115)
-    case .bright: return Color(red: 0.95, green: 0.955, blue: 0.965)
+    case .matte: return Color(red: 0.08, green: 0.09, blue: 0.11)
+    case .bright: return Color(red: 0.96, green: 0.965, blue: 0.975)
     }
   }
 
@@ -29,8 +29,8 @@ enum CleaningSurfaceStyle: String, CaseIterable, Identifiable, Sendable {
   var swatchColor: Color {
     switch self {
     case .obsidian: return Color(white: 0.06)
-    case .matte: return Color(red: 0.19, green: 0.21, blue: 0.25)
-    case .bright: return Color(white: 0.92)
+    case .matte: return Color(red: 0.22, green: 0.24, blue: 0.28)
+    case .bright: return Color(white: 0.93)
     }
   }
 }
@@ -75,11 +75,14 @@ struct CleaningHoldTracker: Equatable, Sendable {
   }
 }
 
+/// Minimalist Apple-inspired full-screen cleaning overlay.
+///
+/// Keeps the cleaning canvas pure and unobstructed (no heavy boxed card), fades softly
+/// while wiping so smudges remain clearly visible, and guarantees that tapping the
+/// minimized bottom capsule always restores the full overlay rather than exiting.
 struct CleaningOverlayView: View {
   @ObservedObject var controller: CleaningModeController
 
-  @State private var screenPressStart: Date?
-  @State private var pillPressStart: Date?
   @State private var pointerHoldProgress: Double = 0
   @State private var activePointerSource: CleaningHoldSource = .none
   @State private var pointerProgressTimer: Timer?
@@ -87,25 +90,25 @@ struct CleaningOverlayView: View {
   private var surface: CleaningSurfaceStyle { controller.surfaceStyle }
   private var primaryInk: Color { surface.isLightSurface ? Color(white: 0.10) : Color.white }
   private var secondaryInk: Color {
-    surface.isLightSurface ? Color(white: 0.36) : Color.white.opacity(0.62)
+    surface.isLightSurface ? Color(white: 0.38) : Color.white.opacity(0.55)
   }
   private var tertiaryInk: Color {
-    surface.isLightSurface ? Color(white: 0.50) : Color.white.opacity(0.42)
+    surface.isLightSurface ? Color(white: 0.55) : Color.white.opacity(0.32)
   }
-  private var cardFill: Color {
+  private var pillFill: Color {
     surface.isLightSurface
       ? Color.white.opacity(0.86)
-      : Color(red: 0.06, green: 0.065, blue: 0.08).opacity(0.88)
+      : Color(white: 0.11).opacity(0.84)
   }
-  private var cardStroke: Color {
-    surface.isLightSurface ? Color.black.opacity(0.10) : Color.white.opacity(0.11)
+  private var pillStroke: Color {
+    surface.isLightSurface ? Color.black.opacity(0.10) : Color.white.opacity(0.12)
   }
   private var accentTint: Color {
     if activeHoldSource != .none {
-      return Color(red: 0.98, green: 0.45, blue: 0.36)
+      return Color(red: 0.98, green: 0.42, blue: 0.34)
     }
     return controller.isCountdownPaused
-      ? Color(red: 0.22, green: 0.78, blue: 0.74)
+      ? Color(red: 0.20, green: 0.78, blue: 0.74)
       : Color(red: 0.35, green: 0.65, blue: 1.0)
   }
 
@@ -130,309 +133,253 @@ struct CleaningOverlayView: View {
     return min(1, max(0, Double(controller.secondsRemaining) / Double(CleaningModePolicy.durationSeconds)))
   }
 
-  private var hudOpacity: Double {
-    if activeHoldSource != .none { return 1.0 }
-    if controller.isHUDMinimized { return 0.32 }
-    return controller.isCountdownPaused ? 0.42 : 1.0
-  }
-
   var body: some View {
     ZStack {
+      // Pure uninterrupted canvas — long-press empty space for 3s also acts as fail-safe exit.
       surface.backgroundColor
         .ignoresSafeArea()
         .contentShape(Rectangle())
         .gesture(canvasLongHoldGesture)
         .animation(.easeInOut(duration: 0.22), value: surface)
 
-      if controller.isHUDMinimized && activeHoldSource == .none {
-        minimizedHUD
-          .transition(.opacity.combined(with: .scale(scale: 0.94)))
-      } else {
-        mainHUDCard
-          .opacity(hudOpacity)
-          .animation(.easeInOut(duration: 0.25), value: hudOpacity)
+      // Centerpiece: shown when not minimized, OR momentarily while holding Esc/screen to release.
+      if !controller.isHUDMinimized || activeHoldSource == .escapeKey || activeHoldSource == .screenHold {
+        minimalistCenterRing
+          .opacity(centerRingOpacity)
+          .animation(.easeInOut(duration: 0.22), value: centerRingOpacity)
+          .allowsHitTesting(false)
           .transition(.opacity.combined(with: .scale(scale: 0.96)))
       }
+
+      // Bottom control bar — always cleanly layered above the canvas gesture.
+      VStack {
+        Spacer()
+        if controller.isHUDMinimized {
+          minimizedRestorePill
+            .transition(.opacity.combined(with: .move(edge: .bottom)))
+        } else {
+          minimalistBottomDock
+            .opacity(controller.isCountdownPaused && activeHoldSource == .none ? 0.38 : 0.96)
+            .animation(.easeInOut(duration: 0.22), value: controller.isCountdownPaused)
+            .transition(.opacity.combined(with: .move(edge: .bottom)))
+        }
+      }
+      .padding(.bottom, 36)
     }
-    .animation(.easeInOut(duration: 0.2), value: controller.isHUDMinimized)
+    .animation(.easeInOut(duration: 0.20), value: controller.isHUDMinimized)
     .onDisappear {
       cancelPointerHold()
     }
   }
 
-  // MARK: - Main Obsidian Card
-
-  private var mainHUDCard: some View {
-    VStack(spacing: 20) {
-      headerRow
-
-      progressDial
-
-      exitHoldButton
-
-      bottomControlBar
-    }
-    .padding(.horizontal, 24)
-    .padding(.vertical, 22)
-    .frame(width: 328)
-    .background(
-      RoundedRectangle(cornerRadius: 24, style: .continuous)
-        .fill(cardFill)
-        .shadow(
-          color: surface.isLightSurface ? .black.opacity(0.10) : .black.opacity(0.55),
-          radius: 36,
-          y: 16
-        )
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: 24, style: .continuous)
-        .strokeBorder(cardStroke, lineWidth: 1)
-    )
+  private var centerRingOpacity: Double {
+    if activeHoldSource != .none { return 1.0 }
+    return controller.isCountdownPaused ? 0.26 : 0.92
   }
 
-  private var headerRow: some View {
-    HStack(spacing: 8) {
-      HStack(spacing: 6) {
-        Image(systemName: "lock.fill")
-          .font(.system(size: 10.5, weight: .semibold))
-          .foregroundStyle(accentTint)
-        Text(L10n.string("Cleaning Mode"))
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(primaryInk)
-      }
+  // MARK: - Minimalist Center Dial (No Box / No Chrome)
 
-      Spacer(minLength: 8)
-
-      HStack(spacing: 5) {
-        Circle()
-          .fill(accentTint)
-          .frame(width: 6.5, height: 6.5)
-        Text(statusBadgeText)
-          .font(.system(size: 10.5, weight: .medium))
-          .foregroundStyle(secondaryInk)
-      }
-      .padding(.horizontal, 9)
-      .padding(.vertical, 4)
-      .background(
-        Capsule(style: .continuous)
-          .fill(primaryInk.opacity(surface.isLightSurface ? 0.06 : 0.08))
-      )
-    }
-  }
-
-  private var statusBadgeText: String {
-    if activeHoldSource != .none {
-      return L10n.string("Releasing…")
-    }
-    if controller.isCountdownPaused {
-      return L10n.string("Wiping · Paused")
-    }
-    return L10n.string("Keyboard Locked")
-  }
-
-  private var progressDial: some View {
+  private var minimalistCenterRing: some View {
     let isHolding = activeHoldSource != .none
-    let ringProgress = isHolding ? activeHoldProgress : remainingTimeFraction
+    let progress = isHolding ? activeHoldProgress : remainingTimeFraction
 
-    return ZStack {
-      Circle()
-        .stroke(primaryInk.opacity(surface.isLightSurface ? 0.08 : 0.10), lineWidth: 5)
-        .frame(width: 126, height: 126)
+    return VStack(spacing: 14) {
+      ZStack {
+        Circle()
+          .stroke(primaryInk.opacity(surface.isLightSurface ? 0.08 : 0.09), lineWidth: 2.5)
+          .frame(width: 112, height: 112)
 
-      Circle()
-        .trim(from: 0, to: max(0.001, ringProgress))
-        .stroke(
-          accentTint,
-          style: StrokeStyle(lineWidth: 5, lineCap: .round)
-        )
-        .rotationEffect(.degrees(-90))
-        .frame(width: 126, height: 126)
-        .animation(.linear(duration: isHolding ? 0.06 : 0.35), value: ringProgress)
-
-      VStack(spacing: 4) {
-        if isHolding {
-          let remaining = max(0, holdDurationForActiveSource * (1 - activeHoldProgress))
-          Text(String(format: "%.1fs", remaining))
-            .font(.system(size: 28, weight: .semibold, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(accentTint)
-          Text(L10n.string("Keep holding"))
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(secondaryInk)
-        } else {
-          Text(countdownText)
-            .font(.system(size: 30, weight: .semibold, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(primaryInk)
-          Text(
-            controller.isCountdownPaused
-              ? L10n.string("Wiping detected; countdown paused.")
-              : L10n.string("Auto-exit timer")
+        Circle()
+          .trim(from: 0, to: max(0.002, progress))
+          .stroke(
+            accentTint,
+            style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
           )
-          .font(.system(size: 10, weight: .medium))
-          .foregroundStyle(secondaryInk)
-          .lineLimit(1)
-          .minimumScaleFactor(0.75)
-          .frame(maxWidth: 102)
+          .rotationEffect(.degrees(-90))
+          .frame(width: 112, height: 112)
+          .animation(.linear(duration: isHolding ? 0.05 : 0.35), value: progress)
+
+        VStack(spacing: 3) {
+          if isHolding {
+            let remaining = max(0, holdDurationForActiveSource * (1 - activeHoldProgress))
+            Text(String(format: "%.1fs", remaining))
+              .font(.system(size: 26, weight: .light, design: .rounded))
+              .monospacedDigit()
+              .foregroundStyle(accentTint)
+            Text(L10n.string("Keep holding"))
+              .font(.system(size: 10, weight: .medium))
+              .foregroundStyle(secondaryInk)
+          } else {
+            Text(countdownText)
+              .font(.system(size: 27, weight: .light, design: .rounded))
+              .monospacedDigit()
+              .foregroundStyle(primaryInk)
+            Text(
+              controller.isCountdownPaused
+                ? L10n.string("Wiping · Paused")
+                : L10n.string("Keyboard Locked")
+            )
+            .font(.system(size: 9.5, weight: .medium))
+            .foregroundStyle(secondaryInk)
+          }
         }
       }
+
+      if !isHolding {
+        Text(L10n.string("Hold Esc for 3 seconds to exit"))
+          .font(.system(size: 11, weight: .regular))
+          .foregroundStyle(tertiaryInk)
+      }
     }
-    .padding(.vertical, 2)
   }
 
-  /// Deliberate 1.5 s press-and-hold exit pill so a microfiber cloth wiping across the
-  /// trackpad cannot accidentally dismiss Cleaning Mode with a stray tap.
-  private var exitHoldButton: some View {
+  // MARK: - Slim Bottom Floating Dock
+
+  private var minimalistBottomDock: some View {
     let isPillHolding = activePointerSource == .exitPill
     let fillFraction = isPillHolding ? pointerHoldProgress : 0
 
-    return VStack(spacing: 8) {
-      GeometryReader { proxy in
-        ZStack(alignment: .leading) {
-          RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(primaryInk.opacity(surface.isLightSurface ? 0.07 : 0.10))
-
-          RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(accentTint.opacity(surface.isLightSurface ? 0.25 : 0.38))
-            .frame(width: proxy.size.width * fillFraction)
-            .animation(.linear(duration: 0.05), value: fillFraction)
-
-          HStack(spacing: 7) {
-            Image(systemName: isPillHolding ? "lock.open.fill" : "power")
-              .font(.system(size: 12, weight: .semibold))
-            Text(
-              isPillHolding
-                ? L10n.string("Keep holding to exit…")
-                : L10n.string("Hold to Exit Cleaning Mode")
-            )
-            .font(.system(size: 12.5, weight: .semibold))
-          }
-          .foregroundStyle(isPillHolding ? accentTint : primaryInk)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .overlay(
-          RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(
-              isPillHolding ? accentTint.opacity(0.6) : cardStroke,
-              lineWidth: 1
-            )
-        )
-      }
-      .frame(height: 38)
-      .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-      .gesture(exitPillHoldGesture)
-
-      Text(L10n.string("Hold Esc or press and hold the screen for 3 seconds to exit."))
-        .font(.system(size: 10.5))
-        .foregroundStyle(tertiaryInk)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-  }
-
-  private var bottomControlBar: some View {
-    HStack(spacing: 10) {
-      HStack(spacing: 6) {
+    return HStack(spacing: 12) {
+      // Three pure surface dots — no text clutter
+      HStack(spacing: 7) {
         ForEach(CleaningSurfaceStyle.allCases) { style in
           Button {
             controller.setSurfaceStyle(style)
           } label: {
-            HStack(spacing: 4) {
-              Circle()
-                .fill(style.swatchColor)
-                .frame(width: 11, height: 11)
-                .overlay(
-                  Circle()
-                    .strokeBorder(
-                      style == surface ? accentTint : primaryInk.opacity(0.28),
-                      lineWidth: style == surface ? 1.8 : 0.8
-                    )
-                )
-              Text(style.title)
-                .font(.system(size: 10.5, weight: style == surface ? .semibold : .medium))
-                .foregroundStyle(style == surface ? primaryInk : secondaryInk)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-              Capsule(style: .continuous)
-                .fill(
-                  style == surface
-                    ? primaryInk.opacity(surface.isLightSurface ? 0.09 : 0.12)
-                    : Color.clear
-                )
-            )
+            Circle()
+              .fill(style.swatchColor)
+              .frame(width: 14, height: 14)
+              .overlay(
+                Circle()
+                  .strokeBorder(
+                    style == surface ? accentTint : primaryInk.opacity(0.28),
+                    lineWidth: style == surface ? 2 : 0.9
+                  )
+              )
+              .padding(3)
+              .contentShape(Circle())
           }
           .buttonStyle(.plain)
+          .help(style.title)
         }
       }
 
-      Spacer(minLength: 4)
+      dockDivider
 
+      // Minimize to unobstructed canvas
       Button {
-        controller.toggleHUDMinimized()
+        cancelPointerHold()
+        controller.setHUDMinimized(true)
       } label: {
         Image(systemName: "eye.slash")
-          .font(.system(size: 11, weight: .semibold))
+          .font(.system(size: 11.5, weight: .medium))
           .foregroundStyle(secondaryInk)
-          .frame(width: 28, height: 26)
-          .background(
-            Capsule(style: .continuous)
-              .fill(primaryInk.opacity(surface.isLightSurface ? 0.06 : 0.08))
-          )
+          .frame(width: 26, height: 26)
+          .contentShape(Circle())
       }
       .buttonStyle(.plain)
       .help(L10n.string("Minimize Cleaning Overlay"))
+
+      dockDivider
+
+      // Deliberate 1.5s hold-to-exit capsule
+      ZStack(alignment: .leading) {
+        Capsule(style: .continuous)
+          .fill(primaryInk.opacity(surface.isLightSurface ? 0.06 : 0.09))
+
+        GeometryReader { proxy in
+          Capsule(style: .continuous)
+            .fill(accentTint.opacity(surface.isLightSurface ? 0.28 : 0.42))
+            .frame(width: proxy.size.width * fillFraction)
+            .animation(.linear(duration: 0.05), value: fillFraction)
+        }
+
+        HStack(spacing: 5) {
+          Image(systemName: isPillHolding ? "lock.open.fill" : "xmark")
+            .font(.system(size: 10, weight: .semibold))
+          Text(
+            isPillHolding
+              ? L10n.string("Releasing…")
+              : L10n.string("Hold to Exit")
+          )
+          .font(.system(size: 11.5, weight: .medium))
+          .lineLimit(1)
+        }
+        .foregroundStyle(isPillHolding ? accentTint : primaryInk)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+      .frame(width: 110, height: 28)
+      .clipShape(Capsule(style: .continuous))
+      .contentShape(Capsule(style: .continuous))
+      .highPriorityGesture(exitPillHoldGesture)
     }
-    .padding(.top, 2)
+    .padding(.horizontal, 14)
+    .padding(.vertical, 8)
+    .background(
+      Capsule(style: .continuous)
+        .fill(pillFill)
+        .overlay(Capsule(style: .continuous).strokeBorder(pillStroke, lineWidth: 0.8))
+        .shadow(color: .black.opacity(surface.isLightSurface ? 0.10 : 0.45), radius: 18, y: 6)
+    )
   }
 
-  // MARK: - Minimized Ghost Pill
+  private var dockDivider: some View {
+    Rectangle()
+      .fill(primaryInk.opacity(0.14))
+      .frame(width: 1, height: 14)
+  }
 
-  private var minimizedHUD: some View {
-    VStack {
-      Spacer()
-      HStack(spacing: 10) {
+  // MARK: - Minimized Restore Pill (Tap Anywhere Restores, Never Exits)
+
+  private var minimizedRestorePill: some View {
+    Button {
+      cancelPointerHold()
+      controller.setHUDMinimized(false)
+    } label: {
+      HStack(spacing: 8) {
         Circle()
           .fill(accentTint)
-          .frame(width: 6, height: 6)
-        Text(L10n.string("Cleaning Mode"))
-          .font(.system(size: 11.5, weight: .semibold))
-          .foregroundStyle(primaryInk)
+          .frame(width: 5.5, height: 5.5)
         Text(countdownText)
           .font(.system(size: 11.5, weight: .medium, design: .rounded))
           .monospacedDigit()
-          .foregroundStyle(secondaryInk)
-        Divider()
-          .frame(height: 12)
-        Button {
-          controller.toggleHUDMinimized()
-        } label: {
-          Image(systemName: "eye")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(secondaryInk)
+          .foregroundStyle(primaryInk)
+        Text("·")
+          .foregroundStyle(tertiaryInk)
+        HStack(spacing: 4) {
+          Image(systemName: "arrow.up.left.and.arrow.down.right")
+            .font(.system(size: 9.5, weight: .semibold))
+          Text(L10n.string("Expand"))
+            .font(.system(size: 11, weight: .medium))
         }
-        .buttonStyle(.plain)
-        .help(L10n.string("Show Cleaning Overlay"))
+        .foregroundStyle(secondaryInk)
       }
       .padding(.horizontal, 14)
       .padding(.vertical, 8)
       .background(
         Capsule(style: .continuous)
-          .fill(cardFill)
-          .overlay(Capsule(style: .continuous).strokeBorder(cardStroke, lineWidth: 1))
+          .fill(pillFill)
+          .overlay(Capsule(style: .continuous).strokeBorder(pillStroke, lineWidth: 0.8))
       )
-      .opacity(hudOpacity)
-      .padding(.bottom, 34)
+      .contentShape(Capsule(style: .continuous))
     }
+    .buttonStyle(.plain)
+    .highPriorityGesture(
+      TapGesture().onEnded {
+        cancelPointerHold()
+        controller.setHUDMinimized(false)
+      }
+    )
+    .opacity(0.72)
+    .help(L10n.string("Show Cleaning Overlay"))
   }
 
-  // MARK: - Hold Gestures (Zero Accidental Tap Dismissal)
+  // MARK: - Hold Gestures
 
   private var canvasLongHoldGesture: some Gesture {
     DragGesture(minimumDistance: 0)
       .onChanged { value in
-        // Moving more than 18 pt means wiping, not a deliberate stationary hold.
         let distance = hypot(value.translation.width, value.translation.height)
         if distance > 18 {
           if activePointerSource == .screenHold {
@@ -476,11 +423,6 @@ struct CleaningOverlayView: View {
     cancelPointerHold()
     let start = Date()
     activePointerSource = source
-    if source == .exitPill {
-      pillPressStart = start
-    } else {
-      screenPressStart = start
-    }
     pointerHoldProgress = 0.01
 
     let timer = Timer(timeInterval: 0.04, repeats: true) { _ in
@@ -501,8 +443,6 @@ struct CleaningOverlayView: View {
   private func cancelPointerHold() {
     pointerProgressTimer?.invalidate()
     pointerProgressTimer = nil
-    screenPressStart = nil
-    pillPressStart = nil
     activePointerSource = .none
     pointerHoldProgress = 0
   }

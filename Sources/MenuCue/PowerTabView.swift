@@ -140,7 +140,14 @@ struct PowerTabView: View {
         // The Sankey diagram needs classified telemetry; Intel Macs, desktops, and
         // parse failures keep the flat capacity bar unchanged.
         if let flowState = PowerFlowState.make(battery: battery) {
-          PowerFlowView(state: flowState)
+          PowerFlowView(
+            state: flowState,
+            batteryPercentage: battery.percentage,
+            telemetry: battery.telemetry,
+            chargeLimitPercent: model.settings.chargeLimitSettings.isEnabled && !model.settings.chargeLimitSettings.isTopUpActive
+              ? model.settings.chargeLimitSettings.limitPercent : nil,
+            isChargeInhibited: helper.chargeInhibited
+          )
         } else {
           MetricBar(fraction: Double(battery.percentage) / 100, tint: .green)
         }

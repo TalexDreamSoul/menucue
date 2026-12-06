@@ -11,15 +11,26 @@ public struct PowerHelperCapabilities: OptionSet, Sendable {
   public static let systemTimeZone = PowerHelperCapabilities(rawValue: 1 << 0)
   public static let managedPowerSettings = PowerHelperCapabilities(rawValue: 1 << 1)
   public static let processControl = PowerHelperCapabilities(rawValue: 1 << 2)
+  public static let chargeLimit = PowerHelperCapabilities(rawValue: 1 << 3)
 }
 
 public enum PowerHelperProtocolInfo {
-  public static let currentVersion = 3
+  public static let currentVersion = 4
   public static let currentCapabilities: PowerHelperCapabilities = [
     .systemTimeZone,
     .managedPowerSettings,
     .processControl,
+    .chargeLimit,
   ]
+}
+
+public enum ChargeLimitCommand {
+  public static let minimumPercent = 60
+  public static let maximumPercent = 95
+
+  public static func clampedLimitPercent(_ value: Int) -> Int {
+    min(maximumPercent, max(minimumPercent, value))
+  }
 }
 
 public enum ManagedPowerSetting: Int, CaseIterable, Sendable {
@@ -237,6 +248,16 @@ public enum PowerHelperConstants {
     executablePath: String,
     delta: Int,
     reply: @escaping (Bool, Int, String?) -> Void
+  )
+
+  func queryChargeLimitState(
+    reply: @escaping (Bool, Bool, String?, String?) -> Void
+  )
+
+  func setChargeInhibited(
+    _ inhibited: Bool,
+    limitPercent: Int,
+    reply: @escaping (Bool, Bool, String?, String?) -> Void
   )
 
   func prepareForRemoval(

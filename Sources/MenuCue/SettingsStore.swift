@@ -28,6 +28,11 @@ final class SettingsStore {
         static let hotkeyBuiltInDefaultsVersion = "hotkeyBuiltInDefaultsVersion.v1"
         static let powerMonitoringEnabled = "powerMonitoringEnabled.v1"
         static let notificationSettings = "notificationSettings.v1"
+        static let chargeLimitSettings = "chargeLimitSettings.v1"
+        static let agentGuardSettings = "agentGuardSettings.v1"
+        static let notchCueSettings = "notchCueSettings.v1"
+        static let showsStatusMenuBarItem = "showsStatusMenuBarItem.v1"
+        static let showsFileShelfMenuBarItem = "showsFileShelfMenuBarItem.v1"
         static let alertBuiltInDefaultsVersion = "alertBuiltInDefaultsVersion.v1"
         static let preferenceSyncEnabled = "preferenceSyncEnabled"
         static let preferenceSyncOnboardingCompleted = "preferenceSyncOnboardingCompleted"
@@ -108,6 +113,15 @@ final class SettingsStore {
             hotkeyBindings: loadHotkeyBindings(),
             powerMonitoringEnabled: defaults.bool(forKey: Key.powerMonitoringEnabled),
             notificationSettings: loadNotificationSettings(),
+            chargeLimitSettings: loadChargeLimitSettings(),
+            agentGuardSettings: loadAgentGuardSettings(),
+            notchCueSettings: loadNotchCueSettings(),
+            showsStatusMenuBarItem: loadBool(
+                forKey: Key.showsStatusMenuBarItem, defaultValue: true
+            ),
+            showsFileShelfMenuBarItem: loadBool(
+                forKey: Key.showsFileShelfMenuBarItem, defaultValue: false
+            ),
             preferenceSyncEnabled: defaults.bool(forKey: Key.preferenceSyncEnabled),
             preferenceSyncOnboardingCompleted: defaults.bool(
                 forKey: Key.preferenceSyncOnboardingCompleted
@@ -149,6 +163,17 @@ final class SettingsStore {
         if let data = try? encoder.encode(settings.notificationSettings) {
             defaults.set(data, forKey: Key.notificationSettings)
         }
+        if let data = try? encoder.encode(settings.chargeLimitSettings.normalized) {
+            defaults.set(data, forKey: Key.chargeLimitSettings)
+        }
+        if let data = try? encoder.encode(settings.agentGuardSettings.normalized) {
+            defaults.set(data, forKey: Key.agentGuardSettings)
+        }
+        if let data = try? encoder.encode(settings.notchCueSettings.normalized) {
+            defaults.set(data, forKey: Key.notchCueSettings)
+        }
+        defaults.set(settings.showsStatusMenuBarItem, forKey: Key.showsStatusMenuBarItem)
+        defaults.set(settings.showsFileShelfMenuBarItem, forKey: Key.showsFileShelfMenuBarItem)
         if let data = try? encoder.encode(settings.metricsSampling) {
             defaults.set(data, forKey: Key.metricsSampling)
         }
@@ -221,6 +246,33 @@ final class SettingsStore {
             )
         }
         return settings
+    }
+
+    private func loadChargeLimitSettings() -> ChargeLimitSettings {
+        guard let data = defaults.data(forKey: Key.chargeLimitSettings),
+              let settings = try? decoder.decode(ChargeLimitSettings.self, from: data)
+        else {
+            return .default
+        }
+        return settings.normalized
+    }
+
+    private func loadAgentGuardSettings() -> AgentGuardSettings {
+        guard let data = defaults.data(forKey: Key.agentGuardSettings),
+              let settings = try? decoder.decode(AgentGuardSettings.self, from: data)
+        else {
+            return .default
+        }
+        return settings.normalized
+    }
+
+    private func loadNotchCueSettings() -> NotchCueSettings {
+        guard let data = defaults.data(forKey: Key.notchCueSettings),
+              let settings = try? decoder.decode(NotchCueSettings.self, from: data)
+        else {
+            return .default
+        }
+        return settings.normalized
     }
 
     private func loadMetricsSampling() -> MetricsSamplingSettings {

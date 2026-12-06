@@ -85,6 +85,22 @@ struct PowerTelemetry: Equatable, Codable {
   var systemInWatts: Double?
   /// `PowerTelemetryData.SystemLoad`, converted from milliwatts.
   var systemLoadWatts: Double?
+  /// `PowerTelemetryData.SystemVoltageIn` (or `AdapterDetails.AdapterVoltage`), in volts.
+  var adapterVoltageVolts: Double? = nil
+  /// Battery pack temperature in Celsius (from `AppleSmartBattery` or SMC `TB0T`–`TB2T`).
+  var temperatureCelsius: Double? = nil
+  /// Battery charge cycle count from `AppleSmartBattery.CycleCount`.
+  var cycleCount: Int? = nil
+  /// Maximum capacity ratio relative to design capacity (0–100%).
+  var healthPercent: Int? = nil
+  /// `ChargerData.NotChargingReason` bitmask (e.g. `0x01000000` when native/SMC charge limit holds).
+  var notChargingReason: Int? = nil
+
+  /// True when macOS or SMC is actively holding charge below 100% while on AC.
+  var isSystemChargeHoldActive: Bool {
+    guard let reason = notChargingReason else { return false }
+    return reason != 0
+  }
 }
 
 /// Which way power is moving right now, classified for the Battery Flow card's

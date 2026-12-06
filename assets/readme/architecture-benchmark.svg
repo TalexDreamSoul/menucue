@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#080B12"/>
+      <stop offset="100%" stop-color="#0D1320"/>
+    </linearGradient>
+    <linearGradient id="accentCyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="warnBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#EF4444"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="280" rx="18" fill="url(#bg2)" stroke="rgba(255,255,255,0.09)" stroke-width="1.2"/>
+
+  <text x="36" y="42" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, SF Pro Display, sans-serif" font-size="18" font-weight="700">Engineered for Zero-Guilt Background Efficiency</text>
+  <text x="36" y="64" fill="#94A3B8" font-family="-apple-system, sans-serif" font-size="12.5">Measured on Apple Silicon macOS (steady-state idle, popover closed, 1Hz menu bar clock active)</text>
+
+  <!-- Benchmark Column -->
+  <g transform="translate(36, 92)">
+    <text x="0" y="16" fill="#34D399" font-family="-apple-system, sans-serif" font-size="13" font-weight="700">MenuCue (Native Swift / AppKit)</text>
+    <text x="510" y="16" text-anchor="end" fill="#34D399" font-family="SF Mono, monospace" font-size="13" font-weight="700">0.2% CPU · ~38 MB RAM</text>
+    <rect x="0" y="24" width="510" height="12" rx="6" fill="rgba(255,255,255,0.07)"/>
+    <rect x="0" y="24" width="16" height="12" rx="6" fill="url(#accentCyan)"/>
+
+    <text x="0" y="66" fill="#CBD5E1" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="500">Typical Multi-Widget Menu Bar Suite</text>
+    <text x="510" y="66" text-anchor="end" fill="#FBBF24" font-family="SF Mono, monospace" font-size="12.5">3.8% CPU · ~190 MB RAM</text>
+    <rect x="0" y="74" width="510" height="12" rx="6" fill="rgba(255,255,255,0.07)"/>
+    <rect x="0" y="74" width="210" height="12" rx="6" fill="#F59E0B" opacity="0.8"/>
+
+    <text x="0" y="116" fill="#94A3B8" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="500">Electron / WebView Notch &amp; Monitor Apps</text>
+    <text x="510" y="116" text-anchor="end" fill="#F87171" font-family="SF Mono, monospace" font-size="12.5">8.5%+ CPU · ~420 MB RAM</text>
+    <rect x="0" y="124" width="510" height="12" rx="6" fill="rgba(255,255,255,0.07)"/>
+    <rect x="0" y="124" width="465" height="12" rx="6" fill="url(#warnBar)" opacity="0.85"/>
+  </g>
+
+  <!-- Engineering Pillars Column -->
+  <g transform="translate(596, 86)">
+    <rect x="0" y="0" width="272" height="78" rx="12" fill="rgba(255,255,255,0.035)" stroke="rgba(255,255,255,0.08)"/>
+    <text x="16" y="26" fill="#38BDF8" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700">Zero Hidden Redraws</text>
+    <text x="16" y="46" fill="#94A3B8" font-family="-apple-system, sans-serif" font-size="11">PausablePeriodicTimelineView +</text>
+    <text x="16" y="62" fill="#94A3B8" font-family="-apple-system, sans-serif" font-size="11">orderOut(nil) panels when closed.</text>
+
+    <rect x="288" y="0" width="280" height="78" rx="12" fill="rgba(255,255,255,0.035)" stroke="rgba(255,255,255,0.08)"/>
+    <text x="304" y="26" fill="#34D399" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700">Zero-Fork Telemetry</text>
+    <text x="304" y="46" fill="#94A3B8" font-family="-apple-system, sans-serif" font-size="11">Direct IOKit, 64-bit if_data64,</text>
+    <text x="304" y="62" fill="#94A3B8" font-family="-apple-system, sans-serif" font-size="11">proc_listallpids &amp; AppleSMC calls.</text>
+
+    <rect x="0" y="92" width="272" height="78" rx="12" fill="rgba(255,255,255,0.035)" stroke="rgba(255,255,255,0.08)"/>
+    <text x="16" y="118" fill="#FBBF24" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700">Pre-Composited Clock Blit</text>
+    <text x="16" y="138" fill="#94A3B8" font-family="-apple-system, sans-serif" font-size="11">Fixed numeric statusItem.length</text>
+    <text x="16" y="154" fill="#94A3B8" font-family="-apple-system, sans-serif" font-size="11">eliminates AutoLayout thrashing.</text>
+
+    <rect x="288" y="92" width="280" height="78" rx="12" fill="rgba(255,255,255,0.035)" stroke="rgba(255,255,255,0.08)"/>
+    <text x="304" y="118" fill="#C084FC" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700">Failsafe Privileged Helper</text>
+    <text x="304" y="138" fill="#94A3B8" font-family="-apple-system, sans-serif" font-size="11">Code-signed XPC + automatic SMC</text>
+    <text x="304" y="154" fill="#94A3B8" font-family="-apple-system, sans-serif" font-size="11">and pmset rollback on uninstall.</text>
+  </g>
+</svg>

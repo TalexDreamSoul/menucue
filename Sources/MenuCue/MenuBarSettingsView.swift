@@ -9,10 +9,37 @@ struct MenuBarSettingsView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: SettingsMetrics.cardSpacing) {
+      extraMenuBarIconsCard
       MenuBarFormatSettingsView(model: model)
       clockCarouselCard
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private var extraMenuBarIconsCard: some View {
+    SettingsCard(
+      L10n.string("Menu Bar Entry Points"),
+      desc: L10n.string(
+        "The clock capsule opens Calendar directly. Add dedicated icons to jump straight to Status or File Shelf."
+      )
+    ) {
+      SettingsRows {
+        SettingsRowToggle(
+          L10n.string("Show Status icon in menu bar"),
+          desc: L10n.string(
+            "Adds a compact waveform icon that opens System, Power Flow, and AI Agent Guard in one click."
+          ),
+          isOn: model.settingsBinding(\.showsStatusMenuBarItem)
+        )
+        SettingsRowToggle(
+          L10n.string("Show File Shelf icon in menu bar"),
+          desc: L10n.string(
+            "Adds a tray icon to toggle the Notch Cue File Shelf on displays without a notch."
+          ),
+          isOn: model.settingsBinding(\.showsFileShelfMenuBarItem)
+        )
+      }
+    }
   }
 
   private var clockCarouselCard: some View {

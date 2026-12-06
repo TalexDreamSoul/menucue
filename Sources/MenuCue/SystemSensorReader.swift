@@ -22,8 +22,23 @@ extension SystemSensorReading {
 /// Both are best-effort. Any failure degrades to `nil`/empty so the Status tab simply
 /// hides the affected card instead of reporting a wrong number.
 final class SystemSensorReader: SystemSensorReading {
+  private static let sharedBatteryReader = SystemSensorReader()
   private let smc = SMCConnection()
   private lazy var thermalSensors = HIDThermalSensorClient()
+
+  /// Reads the MacBook battery thermistor (`TB0T`–`TB2T`) in Celsius directly via SMC.
+  static func readBatteryTemperatureCelsius() -> Double? {
+    sharedBatteryReader.readBatteryTemperature()
+  }
+
+  func readBatteryTemperature() -> Double? {
+    for key in ["TB0T", "TB1T", "TB2T"] {
+      if let value = smc.readValue(key: key), (5...85).contains(value) {
+        return value
+      }
+    }
+    return nil
+  }
 
   /// Reading the SMC is a synchronous IOKit round trip; keep it off the main thread.
   func readFans() -> [FanReading] {

@@ -312,6 +312,11 @@ final class QuickActionService: ObservableObject {
         storedValueWhenOn: true
       )
     case .cleaningMode:
+      if cleaningController.isActive && cleaningController.isHUDMinimized {
+        cleaningController.setHUDMinimized(false)
+        refreshCleaningStates()
+        return
+      }
       switch cleaningController.start() {
       case .started:
         refreshCleaningStates()
@@ -812,8 +817,16 @@ final class CleaningModeController: ObservableObject {
     surfaceStyle = style
   }
 
+  func setHUDMinimized(_ minimized: Bool) {
+    guard isHUDMinimized != minimized else { return }
+    isHUDMinimized = minimized
+    if !minimized, isActive {
+      NSApp.activate(ignoringOtherApps: true)
+    }
+  }
+
   func toggleHUDMinimized() {
-    isHUDMinimized.toggle()
+    setHUDMinimized(!isHUDMinimized)
   }
 
   @discardableResult

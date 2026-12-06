@@ -387,7 +387,7 @@ struct SystemPowerDiagnosticsProbe: PowerDiagnosticsProbing {
       // Read AppleSmartBattery directly in-process via IOKit (~0.3 ms, zero fork/pipe).
       // Only fall back to `/usr/sbin/ioreg` if the IOKit dictionary is unavailable.
       let flow: BatteryFlow?
-      let telemetry: PowerTelemetry?
+      var telemetry: PowerTelemetry?
       if let props = Self.readSmartBatteryProperties() {
         flow = Self.parseBatteryFlow(from: props)
         telemetry = Self.parsePowerTelemetry(from: props)
@@ -395,6 +395,13 @@ struct SystemPowerDiagnosticsProbe: PowerDiagnosticsProbing {
         let registry = try? runner.run("/usr/sbin/ioreg", arguments: ["-rn", "AppleSmartBattery"])
         flow = registry.flatMap { try? PowerDiagnosticsParser.parseBatteryRegistry($0.standardOutput) }
         telemetry = registry.flatMap { PowerDiagnosticsParser.parsePowerTelemetry($0.standardOutput) }
+      }
+      if let smcTemp = SystemSensorReader.readBatteryTemperatureCelsius() {
+        if telemetry == nil {
+          telemetry = PowerTelemetry(temperatureCelsius: smcTemp)
+        } else if telemetry?.temperatureCelsius == nil {
+          telemetry?.temperatureCelsius = smcTemp
+        }
       }
       return BatteryStatus(
         percentage: min(100, max(0, Int((Double(current) / Double(maximum) * 100).rounded()))),
@@ -454,10 +461,13 @@ struct SystemPowerDiagnosticsProbe: PowerDiagnosticsProbing {
     }
 
     var telemetry = PowerTelemetry()
-    if let adapter = properties["AdapterDetails"] as? [String: Any],
-      let watts = unsignedInt64(adapter["Watts"]), watts > 0
-    {
-      telemetry.adapterRatedWatts = Int(watts)
+    if let adapter = properties["AdapterDetails"] as? [String: Any] {
+      if let watts = unsignedInt64(adapter["Watts"]), watts > 0 {
+        telemetry.adapterRatedWatts = Int(watts)
+      }
+      if let millivolts = unsignedInt64(adapter["AdapterVoltage"]), millivolts > 0 {
+        telemetry.adapterVoltageVolts = Double(millivolts) / 1_000
+      }
     }
     if let payload = properties["PowerTelemetryData"] as? [String: Any] {
       if let milliwatts = unsignedInt64(payload["SystemPowerIn"]) {
@@ -466,6 +476,29 @@ struct SystemPowerDiagnosticsProbe: PowerDiagnosticsProbing {
       if let milliwatts = unsignedInt64(payload["SystemLoad"]) {
         telemetry.systemLoadWatts = Double(milliwatts) / 1_000
       }
+      if let millivolts = unsignedInt64(payload["SystemVoltageIn"]), millivolts > 0 {
+        telemetry.adapterVoltageVolts = Double(millivolts) / 1_000
+      }
+    }
+    if let tempRaw = unsignedInt64(properties["Temperature"]), tempRaw > 500, tempRaw < 9_000 {
+      telemetry.temperatureCelsius = Double(tempRaw) / 100
+    }
+    if let cycles = unsignedInt64(properties["CycleCount"]), cycles >= 0 {
+      telemetry.cycleCount = Int(cycles)
+    }
+    let batteryData = properties["BatteryData"] as? [String: Any]
+    let design = unsignedInt64(batteryData?["DesignCapacity"]) ?? unsignedInt64(properties["DesignCapacity"])
+    let nominal =
+      unsignedInt64(batteryData?["NominalChargeCapacity"])
+      ?? unsignedInt64(properties["NominalChargeCapacity"])
+      ?? unsignedInt64(properties["AppleRawMaxCapacity"])
+    if let design, let nominal, design > 0, nominal > 0 {
+      telemetry.healthPercent = min(100, max(1, Int((Double(nominal) / Double(design) * 100).rounded())))
+    }
+    if let charger = properties["ChargerData"] as? [String: Any],
+      let reason = unsignedInt64(charger["NotChargingReason"])
+    {
+      telemetry.notChargingReason = Int(reason)
     }
     return telemetry == PowerTelemetry() ? nil : telemetry
   }

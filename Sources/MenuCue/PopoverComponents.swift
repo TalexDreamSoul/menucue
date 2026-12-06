@@ -192,6 +192,8 @@ struct PopoverTabBar: View {
               .menuCueSymbolBounce(value: selection == tab)
             Text(tab.title)
               .font(.system(size: 12, weight: .semibold))
+              .lineLimit(1)
+              .fixedSize(horizontal: true, vertical: false)
             if isCommandPressed, let index = tabs.firstIndex(of: tab) {
               Text("⌘\(index + 1)")
                 .font(.system(size: 9, weight: .bold, design: .monospaced))
@@ -250,8 +252,8 @@ struct PopoverFooter: View {
   @EnvironmentObject private var router: AppRouter
   @ObservedObject private var popoverPresentation = PopoverPresentationState.shared
   let bootDate: Date?
-  var isOverviewEditing: Bool = false
-  var onToggleCustomize: () -> Void = {}
+  var shelfItemCount: Int = 0
+  var onToggleFileShelf: () -> Void = {}
   let newEvent: () -> Void
   var checkForUpdates: @MainActor () -> Void = {}
   let quitApp: () -> Void
@@ -275,19 +277,27 @@ struct PopoverFooter: View {
       }
 
       Spacer(minLength: 8)
-      Button(action: onToggleCustomize) {
-        Image(systemName: isOverviewEditing ? "checkmark.circle.fill" : "slider.horizontal.3")
-          .font(.system(size: 11, weight: .semibold))
-          .foregroundStyle(isOverviewEditing ? Color.accentColor : .secondary)
-          .frame(width: 28, height: 24)
-          .contentShape(Rectangle())
+
+      Button(action: onToggleFileShelf) {
+        HStack(spacing: 3) {
+          Image(systemName: shelfItemCount > 0 ? "tray.full.fill" : "tray.and.arrow.down")
+            .font(.system(size: 11, weight: .semibold))
+          if shelfItemCount > 0 {
+            Text("\(shelfItemCount)")
+              .font(.system(size: 9.5, weight: .bold, design: .rounded))
+          }
+        }
+        .foregroundStyle(shelfItemCount > 0 ? Color.accentColor : .secondary)
+        .frame(minWidth: 26, minHeight: 24)
+        .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .help(isOverviewEditing ? L10n.string("Done") : L10n.string("Customize"))
-      .accessibilityLabel(isOverviewEditing ? L10n.string("Done") : L10n.string("Customize"))
+      .help(L10n.string("File Shelf"))
+      .accessibilityLabel(L10n.string("File Shelf"))
 
       Menu {
         Button("New Event…", action: newEvent)
+        Button(L10n.string("Open Dashboard…")) { router.openDashboard() }
         Button("Manage Actions…") { router.openSettings(pane: .actionCenter) }
         Divider()
         Button("Settings…") { router.openSettings() }

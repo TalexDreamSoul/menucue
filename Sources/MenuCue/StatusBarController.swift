@@ -117,7 +117,19 @@ enum StatusBarTimerCadence {
 }
 
 final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
+  private enum PopoverAnchor: Equatable {
+    case clock
+    case status
+  }
+
   private let statusItem: NSStatusItem
+  private var statusMonitorItem: NSStatusItem?
+  private var fileShelfStatusItem: NSStatusItem?
+  private var statusMonitorInteractionView: StatusItemInteractionView?
+  private var fileShelfInteractionView: StatusItemInteractionView?
+  private var activePopoverAnchor: PopoverAnchor = .clock
+  private var agentGuardCancellable: AnyCancellable?
+  private var fileShelfCancellable: AnyCancellable?
   private let popover: NSPopover
   private let model: AppModel
   private let updateService: UpdateService
@@ -183,17 +195,25 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     super.init()
 
     configureStatusItem()
+    reconcileExtraStatusItems()
     configurePopover()
     configurePowerMonitoring()
     observeSettings()
     observeRoutes()
     observeSystemVisualChanges()
+    observeExtraStatusBadges()
     startTimer()
     refreshClockTitle()
   }
 
   deinit {
     timer?.invalidate()
+    if let statusMonitorItem {
+      NSStatusBar.system.removeStatusItem(statusMonitorItem)
+    }
+    if let fileShelfStatusItem {
+      NSStatusBar.system.removeStatusItem(fileShelfStatusItem)
+    }
     if let appearanceObserver {
       DistributedNotificationCenter.default().removeObserver(appearanceObserver)
     }
@@ -233,7 +253,9 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     let interactionView = StatusItemInteractionView(frame: button.bounds)
     interactionView.autoresizingMask = [.width, .height]
     interactionView.onPrimaryClick = { [weak self] in
-      self?.togglePopover()
+      Task { @MainActor [weak self] in
+        self?.togglePopover(for: .clock)
+      }
     }
     interactionView.onSecondaryClick = { [weak self, weak button] in
       guard let self, let button else { return }
@@ -246,6 +268,114 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
     button.addSubview(interactionView)
     self.interactionView = interactionView
+  }
+
+  private func reconcileExtraStatusItems() {
+    if model.settings.showsStatusMenuBarItem {
+      if statusMonitorItem == nil {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+          button.imagePosition = .imageOnly
+          button.toolTip = L10n.string("MenuCue Status — System, Power & AI Guard")
+          let view = StatusItemInteractionView(frame: button.bounds)
+          view.autoresizingMask = [.width, .height]
+          view.onPrimaryClick = { [weak self] in
+            Task { @MainActor [weak self] in
+              self?.togglePopover(for: .status)
+            }
+          }
+          view.onSecondaryClick = { [weak self, weak button] in
+            guard let self, let button else { return }
+            Task { @MainActor in
+              self.showContextMenu(relativeTo: button)
+            }
+          }
+          button.addSubview(view)
+          statusMonitorInteractionView = view
+        }
+        statusMonitorItem = item
+        updateStatusMonitorGlyph()
+      }
+    } else if let existing = statusMonitorItem {
+      if popover.isShown && activePopoverAnchor == .status {
+        popover.performClose(nil)
+      }
+      NSStatusBar.system.removeStatusItem(existing)
+      statusMonitorItem = nil
+      statusMonitorInteractionView = nil
+    }
+
+    if model.settings.showsFileShelfMenuBarItem {
+      if fileShelfStatusItem == nil {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+          button.imagePosition = .imageOnly
+          button.toolTip = L10n.string("MenuCue File Shelf — Drop & Share")
+          let view = StatusItemInteractionView(frame: button.bounds)
+          view.autoresizingMask = [.width, .height]
+          view.onPrimaryClick = { [weak self] in
+            self?.model.notchCueController.toggleFileShelf()
+          }
+          view.onSecondaryClick = { [weak self, weak button] in
+            guard let self, let button else { return }
+            Task { @MainActor in
+              self.showContextMenu(relativeTo: button)
+            }
+          }
+          button.addSubview(view)
+          fileShelfInteractionView = view
+        }
+        fileShelfStatusItem = item
+        updateFileShelfGlyph()
+      }
+    } else if let existing = fileShelfStatusItem {
+      NSStatusBar.system.removeStatusItem(existing)
+      fileShelfStatusItem = nil
+      fileShelfInteractionView = nil
+    }
+  }
+
+  private func observeExtraStatusBadges() {
+    agentGuardCancellable = model.agentGuardService.$isKeepingAwake
+      .removeDuplicates()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.updateStatusMonitorGlyph()
+      }
+    fileShelfCancellable = model.notchCueController.fileShelfStore.$items
+      .map(\.count)
+      .removeDuplicates()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.updateFileShelfGlyph()
+      }
+  }
+
+  private func updateStatusMonitorGlyph() {
+    guard let button = statusMonitorItem?.button else { return }
+    let guarding = model.agentGuardService.isKeepingAwake
+    let symbolName = guarding ? "bolt.shield.fill" : "waveform.path.ecg"
+    let image = NSImage(
+      systemSymbolName: symbolName,
+      accessibilityDescription: L10n.string("Status")
+    )
+    image?.isTemplate = true
+    button.image = image
+    button.toolTip = guarding
+      ? L10n.string("MenuCue Status — AI Agent Guard Active")
+      : L10n.string("MenuCue Status — System, Power & AI Guard")
+  }
+
+  private func updateFileShelfGlyph() {
+    guard let button = fileShelfStatusItem?.button else { return }
+    let hasFiles = !model.notchCueController.fileShelfStore.items.isEmpty
+    let symbolName = hasFiles ? "tray.full.fill" : "tray.and.arrow.down"
+    let image = NSImage(
+      systemSymbolName: symbolName,
+      accessibilityDescription: L10n.string("File Shelf")
+    )
+    image?.isTemplate = true
+    button.image = image
   }
 
   /// Opens the popover without a click, so the swipe path can be exercised from a
@@ -313,10 +443,9 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
   @MainActor
   private func perform(_ route: AppRouter.Route) {
     switch route {
-    case .popover:
-      // A tab request from inside the popover is already served by the router state;
-      // only a closed popover has anything to do here.
-      showPopover()
+    case .popover(let tab):
+      let anchor: PopoverAnchor = (tab == .status && statusMonitorItem != nil) ? .status : .clock
+      showPopover(anchor: anchor, tab: tab)
     case .settings:
       presentSettingsWindow()
     case .dashboard:
@@ -333,6 +462,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
       if self.popover.contentSize != desiredSize {
         self.popover.contentSize = desiredSize
       }
+      self.reconcileExtraStatusItems()
       self.reconcileTimerCadence()
       self.hasPropagatedAppearance = false
       self.lastStatusVisualKey = nil
@@ -942,6 +1072,14 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     overviewItem.target = self
     menu.addItem(overviewItem)
 
+    let shelfItem = NSMenuItem(
+      title: L10n.string("File Shelf"),
+      action: #selector(toggleFileShelfFromMenu(_:)),
+      keyEquivalent: ""
+    )
+    shelfItem.target = self
+    menu.addItem(shelfItem)
+
     let settingsItem = NSMenuItem(
       title: L10n.string("Settings…"),
       action: #selector(openSettingsFromMenu(_:)),
@@ -1012,8 +1150,13 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     return menu
   }
 
+  @MainActor
   @objc private func togglePopoverFromMenu(_ sender: NSMenuItem) {
-    togglePopover()
+    togglePopover(for: .clock)
+  }
+
+  @objc private func toggleFileShelfFromMenu(_ sender: NSMenuItem) {
+    model.notchCueController.toggleFileShelf()
   }
 
   @MainActor
@@ -1253,19 +1396,37 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     NSApp.activate(ignoringOtherApps: true)
   }
 
-  private func togglePopover() {
+  @MainActor
+  private func togglePopover(for anchor: PopoverAnchor = .clock) {
+    let targetTab: PopoverTab = anchor == .status ? .status : .calendar
     if popover.isShown {
+      if activePopoverAnchor == anchor && (router.popoverTab ?? .calendar) == targetTab {
+        popover.performClose(nil)
+        return
+      }
+      // Clicking the sibling menu-bar icon re-anchors cleanly in one click.
       popover.performClose(nil)
-    } else {
-      showPopover()
     }
+    showPopover(anchor: anchor, tab: targetTab)
   }
 
   /// Opening the popover refreshes the data behind it, so a popover that is already
   /// open stops here: a tab change routed through `AppRouter` must not cost a full
   /// calendar and action refresh.
-  private func showPopover() {
-    guard let button = statusItem.button, !popover.isShown else { return }
+  @MainActor
+  private func showPopover(anchor: PopoverAnchor = .clock, tab: PopoverTab? = nil) {
+    if let tab {
+      router.popoverTab = tab
+    }
+    let anchorButton: NSStatusBarButton?
+    switch anchor {
+    case .status:
+      anchorButton = statusMonitorItem?.button ?? statusItem.button
+    case .clock:
+      anchorButton = statusItem.button
+    }
+    guard let button = anchorButton, !popover.isShown else { return }
+    activePopoverAnchor = (anchor == .status && statusMonitorItem?.button != nil) ? .status : .clock
     model.refreshCalendarData()
     model.quickActionService.refreshAll()
     refreshClockTitle()

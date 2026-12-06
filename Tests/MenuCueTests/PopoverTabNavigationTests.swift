@@ -4,19 +4,24 @@ import XCTest
 
 final class PopoverTabNavigationTests: XCTestCase {
   func testMovingForwardCyclesThroughTabsAndWraps() {
+    XCTAssertEqual(PopoverTab.calendar.moving(by: 1), .status)
     XCTAssertEqual(PopoverTab.status.moving(by: 1), .calendar)
-    XCTAssertEqual(PopoverTab.calendar.moving(by: 1), .overview)
-    XCTAssertEqual(PopoverTab.overview.moving(by: 1), .power)
-    XCTAssertEqual(PopoverTab.power.moving(by: 1), .actions)
-    XCTAssertEqual(PopoverTab.actions.moving(by: 1), .status)
   }
 
   func testMovingBackwardCyclesThroughTabsAndWraps() {
-    XCTAssertEqual(PopoverTab.status.moving(by: -1), .actions)
-    XCTAssertEqual(PopoverTab.actions.moving(by: -1), .power)
-    XCTAssertEqual(PopoverTab.power.moving(by: -1), .overview)
-    XCTAssertEqual(PopoverTab.overview.moving(by: -1), .calendar)
     XCTAssertEqual(PopoverTab.calendar.moving(by: -1), .status)
+    XCTAssertEqual(PopoverTab.status.moving(by: -1), .calendar)
+  }
+
+  func testLegacyTabsMigrateCleanlyIntoStatusWithoutDuplicates() {
+    XCTAssertEqual(PopoverTab.migrating(rawValue: "overview"), .status)
+    XCTAssertEqual(PopoverTab.migrating(rawValue: "power"), .status)
+    XCTAssertEqual(PopoverTab.migrating(rawValue: "actions"), .status)
+    XCTAssertEqual(PopoverTab.migrating(rawValue: "calendar"), .calendar)
+    XCTAssertEqual(
+      PopoverTab.normalizedOrder(rawValues: ["status", "calendar", "overview", "power", "actions"]),
+      [.status, .calendar]
+    )
   }
 
   func testOnlyUserShortcutModifiersBlockArrowNavigation() {

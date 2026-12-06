@@ -240,6 +240,16 @@ struct AppSettings: Equatable {
     /// Machine-local: notification endpoints, channel metadata and alert rules never sync.
     /// Credentials are not present here at all; they live in the local Keychain store.
     var notificationSettings: NotificationSettings
+    /// Machine-local: SMC charge limit & thermal guard policy for this Mac's battery.
+    var chargeLimitSettings: ChargeLimitSettings
+    /// Machine-local: AI Agent & long-build guard policy.
+    var agentGuardSettings: AgentGuardSettings
+    /// Machine-local: Restrained event-driven Notch Cue & File Shelf settings.
+    var notchCueSettings: NotchCueSettings
+    /// Machine-local: Extra Apple-style menu bar icon that jumps straight to Status.
+    var showsStatusMenuBarItem: Bool
+    /// Machine-local: Optional menu bar shortcut for the Notch Cue File Shelf.
+    var showsFileShelfMenuBarItem: Bool
     var preferenceSyncEnabled: Bool
     var preferenceSyncOnboardingCompleted: Bool
     var portableModificationDates: [PortableSettingField: Date]
@@ -271,6 +281,11 @@ struct AppSettings: Equatable {
         hotkeyBindings: [HotkeyBinding] = [],
         powerMonitoringEnabled: Bool = false,
         notificationSettings: NotificationSettings = .default,
+        chargeLimitSettings: ChargeLimitSettings = .default,
+        agentGuardSettings: AgentGuardSettings = .default,
+        notchCueSettings: NotchCueSettings = .default,
+        showsStatusMenuBarItem: Bool = true,
+        showsFileShelfMenuBarItem: Bool = false,
         preferenceSyncEnabled: Bool = false,
         preferenceSyncOnboardingCompleted: Bool = false,
         portableModificationDates: [PortableSettingField: Date] = [:],
@@ -299,6 +314,11 @@ struct AppSettings: Equatable {
         self.hotkeyBindings = Self.normalizedHotkeyBindings(hotkeyBindings)
         self.powerMonitoringEnabled = powerMonitoringEnabled
         self.notificationSettings = notificationSettings
+        self.chargeLimitSettings = chargeLimitSettings.normalized
+        self.agentGuardSettings = agentGuardSettings.normalized
+        self.notchCueSettings = notchCueSettings.normalized
+        self.showsStatusMenuBarItem = showsStatusMenuBarItem
+        self.showsFileShelfMenuBarItem = showsFileShelfMenuBarItem
         self.pinnedQuickActions = pinnedQuickActions
         self.popoverTabOrder = PopoverTab.normalizedOrder(
             rawValues: popoverTabOrder.map(\.rawValue)

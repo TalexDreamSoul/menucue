@@ -16,8 +16,8 @@ struct PanelSettingsView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 24) {
+      notchCueCard
       popoverTabsCard
-      overviewWidgetsCard
       popoverDimensionCard
       samplingCard
     }
@@ -56,6 +56,90 @@ struct PanelSettingsView: View {
   private func stopPowerSourceTimer() {
     powerSourceTimer?.invalidate()
     powerSourceTimer = nil
+  }
+
+  // MARK: - Notch Cue & File Shelf
+
+  private var notchCueCard: some View {
+    let cue = model.settings.notchCueSettings
+    return SettingsCard(
+      L10n.string("Notch Cue & File Shelf"),
+      desc: L10n.string(
+        "Restrained event-driven capsule anchored to the MacBook notch (or top-center pill on external displays). Stays ordered out with zero idle CPU."
+      ),
+      action: {
+        Button(L10n.string("Preview Cue")) {
+          model.notchCueController.present(
+            event: NotchCueEvent(
+              title: L10n.string("Notch Cue Ready"),
+              detail: L10n.string("Stays invisible with zero idle CPU until an event or file drag occurs."),
+              systemImage: "sparkles",
+              tone: .accent
+            ),
+            force: true
+          )
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+      }
+    ) {
+      SettingsRows {
+        SettingsRowToggle(
+          L10n.string("Enable Notch Cue"),
+          desc: L10n.string("Master switch for both event cues and the drag-to-notch File Shelf."),
+          isOn: Binding(
+            get: { cue.isEnabled },
+            set: { value in model.updateSettings { $0.notchCueSettings.isEnabled = value } }
+          )
+        )
+        SettingsRowToggle(
+          L10n.string("Show event cues"),
+          desc: L10n.string(
+            "Briefly expands when AI Agent tasks finish, battery thermal guard triggers, or charge limit activates."
+          ),
+          isOn: Binding(
+            get: { cue.showEventCues },
+            set: { value in model.updateSettings { $0.notchCueSettings.showEventCues = value } }
+          )
+        )
+        .disabled(!cue.isEnabled)
+
+        SettingsRowToggle(
+          L10n.string("Enable drag-to-notch File Shelf"),
+          desc: L10n.string(
+            "Drag any file to the top-center notch edge to stash, drag out to another app, or share via AirDrop."
+          ),
+          isOn: Binding(
+            get: { cue.enableFileShelf },
+            set: { value in model.updateSettings { $0.notchCueSettings.enableFileShelf = value } }
+          )
+        )
+        .disabled(!cue.isEnabled)
+
+        SettingsRow(
+          L10n.string("Auto-hide event cues"),
+          desc: L10n.string("Pauses automatically while the pointer hovers over the capsule.")
+        ) {
+          HStack(spacing: 10) {
+            Text(String(format: "%.1fs", cue.autoHideSeconds))
+              .font(.system(size: 12, design: .rounded))
+              .monospacedDigit()
+              .frame(width: 44, alignment: .trailing)
+            Stepper(
+              "",
+              onIncrement: {
+                model.updateSettings { $0.notchCueSettings.autoHideSeconds = min(12, $0.notchCueSettings.autoHideSeconds + 0.5) }
+              },
+              onDecrement: {
+                model.updateSettings { $0.notchCueSettings.autoHideSeconds = max(2.5, $0.notchCueSettings.autoHideSeconds - 0.5) }
+              }
+            )
+            .labelsHidden()
+          }
+        }
+        .disabled(!cue.isEnabled || !cue.showEventCues)
+      }
+    }
   }
 
   // MARK: - Popover tabs
@@ -261,11 +345,8 @@ struct PanelSettingsView: View {
   /// The design document's one-line description of what each tab shows.
   private func summary(for tab: PopoverTab) -> String {
     switch tab {
-    case .overview: return L10n.string("Comprehensive overview with calendar and hardware")
-    case .status: return L10n.string("CPU / Memory / Disk / Network + quick actions")
-    case .calendar: return L10n.string("Month view and recent events")
-    case .power: return L10n.string("Energy use and wake")
-    case .actions: return L10n.string("Pinned actions and search")
+    case .calendar: return L10n.string("World clocks, month grid, holiday hover details, and events")
+    case .status: return L10n.string("System monitor, Power Flow, Charge Guard, AI Agent Guard & quick controls")
     }
   }
 

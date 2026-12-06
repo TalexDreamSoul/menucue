@@ -19,7 +19,8 @@ let package = Package(
       dependencies: ["MenuCueHelperProtocol"],
       path: "Sources/MenuCueHelper",
       linkerSettings: [
-        .linkedFramework("Security")
+        .linkedFramework("IOKit"),
+        .linkedFramework("Security"),
       ]
     ),
     .binaryTarget(
