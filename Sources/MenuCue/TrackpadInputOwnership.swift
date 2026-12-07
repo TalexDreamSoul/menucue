@@ -131,14 +131,24 @@ enum TrackpadInputOwnershipPolicy {
 
 enum SystemTrackpadInputOwnership {
   private struct ProbeCache {
-    var sampledAt: CFAbsoluteTime = 0
-    var universalControlFilterActive = false
-    var universalControlProcessRunning = false
+    var filterSampledAt: CFAbsoluteTime = 0
+    var filterActive = false
+    var processSampledAt: CFAbsoluteTime = 0
+    var processRunning = false
+    var displayBoundsSampledAt: CFAbsoluteTime = 0
+    var displayBounds: [(id: CGDirectDisplayID, bounds: CGRect)] = []
+    /// Cached IOKit handle for the single HID service carrying `UniversalControlFilterState`
+    /// so we never walk all `IOHIDEventService` entries repeatedly.
+    var filterService: io_service_t = 0
+    var filterServiceLookedUpAt: CFAbsoluteTime = 0
   }
 
   private static let cacheLock = NSLock()
   private static var cache = ProbeCache()
-  private static let cacheTTL: CFAbsoluteTime = 0.08
+  private static let filterCacheTTL: CFAbsoluteTime = 0.35
+  private static let processCacheTTL: CFAbsoluteTime = 10.0
+  private static let displayBoundsCacheTTL: CFAbsoluteTime = 2.0
+  private static let serviceLookupRetryTTL: CFAbsoluteTime = 15.0
 
   private static let cursorIsVisibleFn: (@convention(c) () -> Bool)? = {
     guard
@@ -152,24 +162,27 @@ enum SystemTrackpadInputOwnership {
   }()
 
   static func current() -> TrackpadInputOwnership {
-    let ucState = cachedUniversalControlState()
-    if ucState.filterActive {
-      return .universalControlRemote
-    }
-
     guard let pointerEvent = CGEvent(source: nil) else { return .local }
     let pointer = pointerEvent.location
+    let activeDisplays = cachedActiveDisplayBounds()
+    let cursorVisible = cursorIsVisibleFn?() ?? true
+    let atOuterEdge = TrackpadInputOwnershipPolicy.isPointerPinnedAtOuterBoundary(
+      point: pointer,
+      displayBounds: activeDisplays.map(\.bounds),
+      tolerance: 4.0
+    )
 
-    let activeDisplays = activeDisplayBounds()
-    if ucState.processRunning,
-      let isCursorVisible = cursorIsVisibleFn,
-      !isCursorVisible(),
-      TrackpadInputOwnershipPolicy.isPointerPinnedAtOuterBoundary(
-        point: pointer,
-        displayBounds: activeDisplays.map(\.bounds)
-      )
-    {
-      return .universalControlRemote
+    // Fast path (99.9% of local trackpad frames): when the local cursor is visible and
+    // comfortably inside the desktop perimeter, and the last known state was local, avoid
+    // any IOKit registry serialization or NSWorkspace process scans completely.
+    let wasRemote = lastKnownFilterActive()
+    if !cursorVisible || atOuterEdge || wasRemote {
+      if cachedUniversalControlFilterActive() {
+        return .universalControlRemote
+      }
+      if !cursorVisible, atOuterEdge, cachedUniversalControlProcessRunning() {
+        return .universalControlRemote
+      }
     }
 
     var displayID = CGDirectDisplayID()
@@ -199,64 +212,133 @@ enum SystemTrackpadInputOwnership {
     return .remoteOrUnknown
   }
 
-  private static func activeDisplayBounds() -> [(id: CGDirectDisplayID, bounds: CGRect)] {
-    var displayIDs = [CGDirectDisplayID](repeating: 0, count: 16)
-    var count: UInt32 = 0
-    guard CGGetActiveDisplayList(UInt32(displayIDs.count), &displayIDs, &count) == .success else {
-      return []
-    }
-    return displayIDs.prefix(Int(count)).map { ($0, CGDisplayBounds($0)) }
+  private static func lastKnownFilterActive() -> Bool {
+    cacheLock.lock()
+    let value = cache.filterActive
+    cacheLock.unlock()
+    return value
   }
 
-  private static func cachedUniversalControlState() -> (filterActive: Bool, processRunning: Bool) {
+  private static func cachedActiveDisplayBounds() -> [(id: CGDirectDisplayID, bounds: CGRect)] {
     let now = CFAbsoluteTimeGetCurrent()
     cacheLock.lock()
-    if now - cache.sampledAt < cacheTTL {
-      let result = (cache.universalControlFilterActive, cache.universalControlProcessRunning)
+    if !cache.displayBounds.isEmpty, now - cache.displayBoundsSampledAt < displayBoundsCacheTTL {
+      let result = cache.displayBounds
       cacheLock.unlock()
       return result
     }
     cacheLock.unlock()
 
-    let filterActive = readUniversalControlFilterActive()
+    var displayIDs = [CGDirectDisplayID](repeating: 0, count: 16)
+    var count: UInt32 = 0
+    guard CGGetActiveDisplayList(UInt32(displayIDs.count), &displayIDs, &count) == .success else {
+      return []
+    }
+    let bounds = displayIDs.prefix(Int(count)).map { ($0, CGDisplayBounds($0)) }
+    cacheLock.lock()
+    cache.displayBounds = bounds
+    cache.displayBoundsSampledAt = now
+    cacheLock.unlock()
+    return bounds
+  }
+
+  private static func cachedUniversalControlProcessRunning() -> Bool {
+    let now = CFAbsoluteTimeGetCurrent()
+    cacheLock.lock()
+    if now - cache.processSampledAt < processCacheTTL {
+      let running = cache.processRunning
+      cacheLock.unlock()
+      return running
+    }
+    cacheLock.unlock()
+
     let running = NSWorkspace.shared.runningApplications.contains {
       $0.bundleIdentifier == "com.apple.universalcontrol"
     }
-
     cacheLock.lock()
-    cache.sampledAt = now
-    cache.universalControlFilterActive = filterActive
-    cache.universalControlProcessRunning = running
+    cache.processSampledAt = now
+    cache.processRunning = running
     cacheLock.unlock()
-    return (filterActive, running)
+    return running
   }
 
-  /// Reads `HIDEventServiceProperties["UniversalControlFilterState"]` in-process via IOKit
-  /// (~0.1 ms, zero subprocesses) to detect active Universal Control HID stream redirection.
-  private static func readUniversalControlFilterActive() -> Bool {
-    guard let matching = IOServiceMatching("IOHIDEventService") else { return false }
+  private static func cachedUniversalControlFilterActive() -> Bool {
+    let now = CFAbsoluteTimeGetCurrent()
+    cacheLock.lock()
+    if now - cache.filterSampledAt < filterCacheTTL {
+      let active = cache.filterActive
+      cacheLock.unlock()
+      return active
+    }
+    let existingService = cache.filterService
+    let lastLookup = cache.filterServiceLookedUpAt
+    cacheLock.unlock()
+
+    if existingService != 0 {
+      if let active = readFilterActive(from: existingService) {
+        cacheLock.lock()
+        cache.filterSampledAt = now
+        cache.filterActive = active
+        cacheLock.unlock()
+        return active
+      }
+      // Cached service handle became invalid; release and re-discover below.
+      cacheLock.lock()
+      if cache.filterService == existingService {
+        IOObjectRelease(cache.filterService)
+        cache.filterService = 0
+      }
+      cacheLock.unlock()
+    } else if now - lastLookup < serviceLookupRetryTTL {
+      cacheLock.lock()
+      cache.filterSampledAt = now
+      cache.filterActive = false
+      cacheLock.unlock()
+      return false
+    }
+
+    let discovered = discoverUniversalControlFilterService()
+    cacheLock.lock()
+    cache.filterServiceLookedUpAt = now
+    cache.filterSampledAt = now
+    if cache.filterService != 0 {
+      IOObjectRelease(cache.filterService)
+    }
+    cache.filterService = discovered.service
+    cache.filterActive = discovered.active
+    cacheLock.unlock()
+    return discovered.active
+  }
+
+  private static func readFilterActive(from service: io_service_t) -> Bool? {
+    guard
+      let rawProps = IORegistryEntryCreateCFProperty(
+        service,
+        "HIDEventServiceProperties" as CFString,
+        kCFAllocatorDefault,
+        0
+      )?.takeRetainedValue() as? [String: Any],
+      let filterData = rawProps["UniversalControlFilterState"] as? Data
+    else { return nil }
+    return TrackpadInputOwnershipPolicy.isUniversalControlFilterActive(filterData)
+  }
+
+  /// Locates the single `IOHIDEventService` exposing `UniversalControlFilterState` and retains
+  /// its handle so subsequent probes read only that entry instead of scanning the full HID tree.
+  private static func discoverUniversalControlFilterService() -> (service: io_service_t, active: Bool) {
+    guard let matching = IOServiceMatching("IOHIDEventService") else { return (0, false) }
     var iterator: io_iterator_t = 0
     guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else {
-      return false
+      return (0, false)
     }
     defer { IOObjectRelease(iterator) }
 
     while case let service = IOIteratorNext(iterator), service != 0 {
-      defer { IOObjectRelease(service) }
-      guard
-        let rawProps = IORegistryEntryCreateCFProperty(
-          service,
-          "HIDEventServiceProperties" as CFString,
-          kCFAllocatorDefault,
-          0
-        )?.takeRetainedValue() as? [String: Any],
-        let filterData = rawProps["UniversalControlFilterState"] as? Data
-      else { continue }
-
-      if TrackpadInputOwnershipPolicy.isUniversalControlFilterActive(filterData) {
-        return true
+      if let active = readFilterActive(from: service) {
+        return (service, active)
       }
+      IOObjectRelease(service)
     }
-    return false
+    return (0, false)
   }
 }

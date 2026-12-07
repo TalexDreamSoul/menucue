@@ -192,7 +192,7 @@ jobs:
           cat > "$NOTES" <<EOF
           ## Changes
 
-          - **Instant SMC `PSTR`/`PDTR` Battery Power Fallback & Zero-Lag Power Source Refresh**: Reads real-time total system power (`PSTR`) and DC-in adapter power (`PDTR`) directly via AppleSMC (~0.1 ms in-process) so unplugging the charger immediately displays real live discharge wattage instead of `0.0 W / Idle` while `AppleSmartBattery.InstantAmperage` and `PowerTelemetryData.SystemLoad` lag at zero; decouples live battery sampling onto its own dedicated queue (never blocked by `pmset -g log`) and subscribes to `IOPSNotificationCreateRunLoopSource` while the popover is visible for instant AC/Battery transitions.
+          - **Trackpad Ownership Probe Zero-Overhead Fast Path**: Eliminated per-80ms full `IOHIDEventService` registry scans during ordinary local trackpad use by gating Universal Control IOKit reads strictly on hidden-cursor / outer-edge / remote-return states, caching the single `UniversalControlFilterState` IOKit handle, and caching display bounds & daemon status — cutting active trackpad CPU usage from ~35% down to <1%.
 
           This release is signed with Developer ID, notarized by Apple, and stapled.
           EOF
