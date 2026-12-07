@@ -119,8 +119,18 @@ enum PowerFlowState: Equatable {
   static func make(battery: BatteryStatus) -> PowerFlowState? {
     guard let isOnAC = battery.isOnAC, let flow = battery.flow else { return nil }
     if !isOnAC {
-      // ≥ −0.05 is the idle/sleep edge: render a 0.0 W ribbon rather than no card.
-      return .onBattery(dischargeW: flow.watts >= -0.05 ? 0 : -flow.watts)
+      // Apple Silicon SMC updates `InstantAmperage` on a slower cadence than `SystemLoad`,
+      // so right after unplugging or during a brief USB-C PD renegotiation `flow.watts` can
+      // report 0.0 W even while the system is drawing real power. Fall back to `SystemLoad`
+      // whenever amperage is inside the zero band so we never render an absurd "0.0 W -> 0W" card.
+      let measuredDischarge = flow.watts < -0.05 ? -flow.watts : 0
+      if measuredDischarge > 0.05 {
+        return .onBattery(dischargeW: measuredDischarge)
+      }
+      if let systemLoad = battery.telemetry?.systemLoadWatts, systemLoad > 0.5 {
+        return .onBattery(dischargeW: systemLoad)
+      }
+      return .onBattery(dischargeW: 0)
     }
     guard let telemetry = battery.telemetry, let systemLoad = telemetry.systemLoadWatts
     else { return nil }
@@ -146,6 +156,26 @@ enum PowerFlowState: Equatable {
 }
 
 extension BatteryStatus {
+  /// Signed battery flow wattage for header readouts. Uses the SMC `SystemLoad` fallback when
+  /// running on battery while `InstantAmperage` still lags at 0 mA.
+  var effectiveFlowWatts: Double? {
+    guard let flow else { return nil }
+    if isOnAC == false, flow.watts >= -0.05,
+       let systemLoad = telemetry?.systemLoadWatts, systemLoad > 0.5
+    {
+      return -systemLoad
+    }
+    return flow.watts
+  }
+
+  /// Formatted battery flow readout that avoids misleading signed zero (`+0.0 W` / `-0.0 W`).
+  var formattedFlowWatts: String? {
+    guard let watts = effectiveFlowWatts else { return nil }
+    if abs(watts) < 0.05 {
+      return "0.0 W"
+    }
+    return String(format: "%+.1f W", watts)
+  }
   /// Runtime estimate for the card header, deliberately pessimistic: naive
   /// percentage-over-rate projections and the OS's own figure both run optimistic, and
   /// an estimate that under-promises reads as honest. Takes the smaller of the two

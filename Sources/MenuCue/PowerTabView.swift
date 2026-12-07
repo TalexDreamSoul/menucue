@@ -152,11 +152,14 @@ struct PowerTabView: View {
           MetricBar(fraction: Double(battery.percentage) / 100, tint: .green)
         }
         HStack {
-          if let flow = battery.flow {
+          if let flow = battery.flow,
+             let formattedWatts = battery.formattedFlowWatts,
+             let effectiveWatts = battery.effectiveFlowWatts
+          {
             MetricReadout(
               label: "Battery flow",
-              value: String(format: "%+.1f W", flow.watts),
-              valueColor: flow.watts < 0 ? .orange : .green)
+              value: formattedWatts,
+              valueColor: effectiveWatts < -0.5 ? .orange : (effectiveWatts > 0.5 ? .green : .secondary))
             MetricReadout(
               label: "Rate",
               value: String(format: "%+.1f%%/h", flow.percentPerHour),

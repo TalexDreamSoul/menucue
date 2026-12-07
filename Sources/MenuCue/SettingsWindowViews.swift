@@ -133,6 +133,62 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     case .about: return "info.circle"
     }
   }
+
+  var accentColor: Color {
+    switch self {
+    case .menuBar: return Color(red: 0.04, green: 0.52, blue: 1.0)
+    case .panel: return Color(red: 0.37, green: 0.36, blue: 0.90)
+    case .calendar: return Color(red: 1.0, green: 0.27, blue: 0.23)
+    case .trackpad: return Color(red: 0.19, green: 0.69, blue: 0.78)
+    case .hotkeys: return Color(red: 0.69, green: 0.32, blue: 0.87)
+    case .actionCenter: return Color(red: 1.0, green: 0.62, blue: 0.04)
+    case .alerts: return Color(red: 1.0, green: 0.22, blue: 0.37)
+    case .power: return Color(red: 0.19, green: 0.82, blue: 0.35)
+    case .timeZone: return Color(red: 0.20, green: 0.68, blue: 0.90)
+    case .general: return Color(red: 0.56, green: 0.56, blue: 0.58)
+    case .about: return Color(red: 0.42, green: 0.48, blue: 0.58)
+    }
+  }
+
+  /// Keywords that make the sidebar search box feel instant across both Chinese and English terms.
+  var searchKeywords: [String] {
+    switch self {
+    case .menuBar:
+      return ["clock", "status", "icon", "format", "carousel", "shelf", "时钟", "状态栏", "图标", "格式", "轮播", "暂存架"]
+    case .panel:
+      return ["popover", "notch", "shelf", "tab", "sampling", "刘海", "暂存架", "弹窗", "面板", "采样", "标签"]
+    case .calendar:
+      return ["event", "lunar", "holiday", "workday", "month", "日历", "日程", "农历", "节日", "工作日"]
+    case .trackpad:
+      return ["gesture", "sidecar", "universal control", "brightness", "volume", "hud", "触控板", "手势", "随航", "通用控制", "横跨", "亮度", "音量"]
+    case .hotkeys:
+      return ["shortcut", "keyboard", "global", "key", "快捷键", "热键", "键盘"]
+    case .actionCenter:
+      return ["quick", "action", "clean", "sleep", "lock", "动作", "快捷操作", "清洁"]
+    case .alerts:
+      return ["notification", "agent", "claude", "codex", "webhook", "telegram", "告警", "通知", "护航", "AI", "提醒"]
+    case .power:
+      return ["battery", "charge", "limit", "helper", "wake", "thermal", "电源", "电池", "充电上限", "温控", "唤醒"]
+    case .timeZone:
+      return ["timezone", "anchor", "region", "language", "时区", "锚点", "区域", "语言"]
+    case .general:
+      return ["login", "update", "appearance", "theme", "icloud", "sync", "animation", "通用", "开机", "更新", "外观", "深色", "语言", "同步"]
+    case .about:
+      return ["version", "github", "release", "changelog", "关于", "版本", "更新日志"]
+    }
+  }
+
+  func matches(query: String) -> Bool {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return true }
+    if title.localizedCaseInsensitiveContains(trimmed)
+      || subtitle.localizedCaseInsensitiveContains(trimmed)
+      || group.title.localizedCaseInsensitiveContains(trimmed)
+    {
+      return true
+    }
+    return searchKeywords.contains { $0.localizedCaseInsensitiveContains(trimmed) }
+  }
 }
 
 struct SettingsWindowView: View {
@@ -141,22 +197,26 @@ struct SettingsWindowView: View {
   @ObservedObject var updateService: UpdateService
   @ObservedObject var languageService: AppLanguageService
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var searchQuery = ""
 
   var body: some View {
     NavigationSplitView {
-      List(selection: $router.settingsPane) {
-        ForEach(SettingsPaneGroup.allCases) { group in
-          Section(group.title) {
-            ForEach(group.panes) { pane in
-              Label(pane.title, systemImage: pane.systemImage)
-                .tag(pane)
+      VStack(spacing: 0) {
+        sidebarSearchField
+        List(selection: $router.settingsPane) {
+          ForEach(filteredGroups, id: \.group.id) { entry in
+            Section(entry.group.title) {
+              ForEach(entry.panes) { pane in
+                sidebarRow(for: pane)
+                  .tag(pane)
+              }
             }
           }
         }
+        .listStyle(.sidebar)
       }
-      .listStyle(.sidebar)
       .navigationTitle(L10n.string("Settings"))
-      .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 260)
+      .navigationSplitViewColumnWidth(min: 205, ideal: 228, max: 270)
       // System Settings never offers to hide its sidebar; without this the split
       // view puts a lone toggle in an otherwise empty toolbar band.
       .menuCueHideSidebarToggle()
@@ -175,12 +235,84 @@ struct SettingsWindowView: View {
     // scroll view ends up laid out taller than the window with nothing to scroll.
     // `max` is what lets the split view follow the window when it is resized.
     .frame(
-      minWidth: 720, idealWidth: 900, maxWidth: .infinity,
-      minHeight: 540, idealHeight: 680, maxHeight: .infinity
+      minWidth: 760, idealWidth: 920, maxWidth: .infinity,
+      minHeight: 560, idealHeight: 700, maxHeight: .infinity
     )
     .environment(\.menuCueMotion, motion)
     .environment(\.timeZone, model.settings.anchorTimeZone)
     .environment(\.calendar, model.settings.anchorCalendar)
+  }
+
+  private var filteredGroups: [(group: SettingsPaneGroup, panes: [SettingsPane])] {
+    SettingsPaneGroup.allCases.compactMap { group in
+      let matching = group.panes.filter { $0.matches(query: searchQuery) }
+      return matching.isEmpty ? nil : (group, matching)
+    }
+  }
+
+  private var sidebarSearchField: some View {
+    HStack(spacing: 6) {
+      Image(systemName: "magnifyingglass")
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(.tertiary)
+      TextField(L10n.string("Search Settings"), text: $searchQuery)
+        .textFieldStyle(.plain)
+        .font(.system(size: 12))
+      if !searchQuery.isEmpty {
+        Button {
+          searchQuery = ""
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 11))
+            .foregroundStyle(.tertiary)
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(.horizontal, 8)
+    .padding(.vertical, 5.5)
+    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 7, style: .continuous)
+        .stroke(Color.primary.opacity(0.07), lineWidth: 0.5)
+    )
+    .padding(.horizontal, 12)
+    .padding(.top, 8)
+    .padding(.bottom, 6)
+  }
+
+  private func sidebarRow(for pane: SettingsPane) -> some View {
+    HStack(spacing: 9) {
+      SettingsIconBadge(systemImage: pane.systemImage, tint: pane.accentColor, size: 20)
+      Text(pane.title)
+        .font(.system(size: 13))
+        .lineLimit(1)
+      Spacer(minLength: 4)
+      if let dotTint = sidebarStatusDotTint(for: pane) {
+        Circle()
+          .fill(dotTint)
+          .frame(width: 6, height: 6)
+      }
+    }
+    .padding(.vertical, 1)
+  }
+
+  private func sidebarStatusDotTint(for pane: SettingsPane) -> Color? {
+    switch pane {
+    case .trackpad:
+      if !model.settings.trackpadGestureSettings.isEnabled { return nil }
+      return model.trackpadGestureService.inputOwnership == .universalControlRemote ? .orange : .green
+    case .hotkeys:
+      return model.settings.hotkeysGloballyEnabled ? .green : nil
+    case .alerts:
+      return (model.settings.notificationSettings.isGloballyEnabled || model.settings.agentGuardSettings.isEnabled)
+        ? .green : nil
+    case .power:
+      return (model.settings.chargeLimitSettings.isEnabled || model.settings.powerMonitoringEnabled)
+        ? .green : nil
+    default:
+      return nil
+    }
   }
 
   private var motion: MotionProfile {
@@ -196,18 +328,62 @@ private struct SettingsContentView: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: SettingsMetrics.cardSpacing * 1.5) {
+      VStack(alignment: .leading, spacing: SettingsMetrics.cardSpacing * 1.4) {
         SettingsPaneHeader(
           pane.title,
           subtitle: pane.subtitle,
-          systemImage: pane.systemImage
-        )
+          systemImage: pane.systemImage,
+          tint: pane.accentColor
+        ) {
+          headerStatusChip
+        }
         selectedPaneContent
       }
+      .frame(maxWidth: 740, alignment: .leading)
       .padding(24)
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .background(Color(nsColor: .windowBackgroundColor))
+  }
+
+  @ViewBuilder
+  private var headerStatusChip: some View {
+    switch pane {
+    case .trackpad:
+      let enabled = model.settings.trackpadGestureSettings.isEnabled
+      SettingsChip(
+        enabled ? L10n.string("Active") : L10n.string("Off"),
+        systemImage: enabled ? "checkmark.circle.fill" : "pause.circle",
+        tint: enabled ? .green : .secondary
+      )
+    case .hotkeys:
+      let enabled = model.settings.hotkeysGloballyEnabled
+      SettingsChip(
+        enabled ? L10n.string("Enabled") : L10n.string("Off"),
+        systemImage: enabled ? "checkmark.circle.fill" : "pause.circle",
+        tint: enabled ? .green : .secondary
+      )
+    case .alerts:
+      let guardOn = model.settings.agentGuardSettings.isEnabled
+      let alertsOn = model.settings.notificationSettings.isGloballyEnabled
+      if guardOn || alertsOn {
+        SettingsChip(
+          guardOn ? L10n.string("AI Guard On") : L10n.string("Sampling"),
+          systemImage: guardOn ? "cpu.fill" : "bell.badge.fill",
+          tint: .green
+        )
+      }
+    case .power:
+      if model.settings.chargeLimitSettings.isEnabled {
+        SettingsChip(
+          L10n.format("Cap %d%%", model.settings.chargeLimitSettings.limitPercent),
+          systemImage: "shield.lefthalf.filled",
+          tint: .teal
+        )
+      }
+    default:
+      EmptyView()
+    }
   }
 
   @ViewBuilder

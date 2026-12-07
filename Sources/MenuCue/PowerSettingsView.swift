@@ -141,89 +141,86 @@ struct PowerSettingsView: View {
           }
         }
 
-        SettingsRow(
-          L10n.string("Charge Limit"),
-          desc: L10n.string("Pause charging once the battery reaches this level (60%–95%).")
-        ) {
-          HStack(spacing: 10) {
-            Text("\(settings.limitPercent)%")
-              .font(.system(size: 12, weight: .semibold, design: .rounded))
-              .monospacedDigit()
-              .frame(width: 44, alignment: .trailing)
-            Stepper(
-              "",
-              onIncrement: {
-                model.updateSettings { $0.chargeLimitSettings.limitPercent = min(95, $0.chargeLimitSettings.limitPercent + 5) }
-              },
-              onDecrement: {
-                model.updateSettings { $0.chargeLimitSettings.limitPercent = max(60, $0.chargeLimitSettings.limitPercent - 5) }
-              }
-            )
-            .labelsHidden()
+        if settings.isEnabled {
+          SettingsRow(
+            L10n.string("Charge Limit"),
+            desc: L10n.string("Pause charging once the battery reaches this level (60%–95%).")
+          ) {
+            HStack(spacing: 10) {
+              Text("\(settings.limitPercent)%")
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .frame(width: 44, alignment: .trailing)
+              Stepper(
+                "",
+                onIncrement: {
+                  model.updateSettings { $0.chargeLimitSettings.limitPercent = min(95, $0.chargeLimitSettings.limitPercent + 5) }
+                },
+                onDecrement: {
+                  model.updateSettings { $0.chargeLimitSettings.limitPercent = max(60, $0.chargeLimitSettings.limitPercent - 5) }
+                }
+              )
+              .labelsHidden()
+            }
           }
-        }
-        .disabled(!settings.isEnabled)
 
-        SettingsRow(
-          L10n.string("Sailing Hysteresis"),
-          desc: L10n.format(
-            "Wait until battery drops to %d%% before recharging again, avoiding micro-cycles.",
-            settings.resumePercent
-          )
-        ) {
-          HStack(spacing: 10) {
-            Text("-\(settings.sailingDeltaPercent)%")
+          SettingsRow(
+            L10n.string("Sailing Hysteresis"),
+            desc: L10n.format(
+              "Wait until battery drops to %d%% before recharging again, avoiding micro-cycles.",
+              settings.resumePercent
+            )
+          ) {
+            HStack(spacing: 10) {
+              Text("-\(settings.sailingDeltaPercent)%")
+                .font(.system(size: 12, design: .rounded))
+                .monospacedDigit()
+                .frame(width: 44, alignment: .trailing)
+              Stepper(
+                "",
+                onIncrement: {
+                  model.updateSettings { $0.chargeLimitSettings.sailingDeltaPercent = min(15, $0.chargeLimitSettings.sailingDeltaPercent + 1) }
+                },
+                onDecrement: {
+                  model.updateSettings { $0.chargeLimitSettings.sailingDeltaPercent = max(0, $0.chargeLimitSettings.sailingDeltaPercent - 1) }
+                }
+              )
+              .labelsHidden()
+            }
+          }
+
+          SettingsRow(
+            L10n.string("Thermal Pause Threshold"),
+            desc: L10n.string("Temporarily pause charging if battery thermistor temperature reaches this limit.")
+          ) {
+            HStack(spacing: 10) {
+              Text(
+                settings.pauseOnHighTemperatureCelsius <= 0
+                  ? L10n.string("Off")
+                  : String(format: "%.0f°C", settings.pauseOnHighTemperatureCelsius)
+              )
               .font(.system(size: 12, design: .rounded))
               .monospacedDigit()
               .frame(width: 44, alignment: .trailing)
-            Stepper(
-              "",
-              onIncrement: {
-                model.updateSettings { $0.chargeLimitSettings.sailingDeltaPercent = min(15, $0.chargeLimitSettings.sailingDeltaPercent + 1) }
-              },
-              onDecrement: {
-                model.updateSettings { $0.chargeLimitSettings.sailingDeltaPercent = max(0, $0.chargeLimitSettings.sailingDeltaPercent - 1) }
-              }
-            )
-            .labelsHidden()
-          }
-        }
-        .disabled(!settings.isEnabled)
-
-        SettingsRow(
-          L10n.string("Thermal Pause Threshold"),
-          desc: L10n.string("Temporarily pause charging if battery thermistor temperature reaches this limit.")
-        ) {
-          HStack(spacing: 10) {
-            Text(
-              settings.pauseOnHighTemperatureCelsius <= 0
-                ? L10n.string("Off")
-                : String(format: "%.0f°C", settings.pauseOnHighTemperatureCelsius)
-            )
-            .font(.system(size: 12, design: .rounded))
-            .monospacedDigit()
-            .frame(width: 44, alignment: .trailing)
-            Stepper(
-              "",
-              onIncrement: {
-                model.updateSettings {
-                  let current = $0.chargeLimitSettings.pauseOnHighTemperatureCelsius
-                  $0.chargeLimitSettings.pauseOnHighTemperatureCelsius = current <= 0 ? 38 : min(48, current + 1)
+              Stepper(
+                "",
+                onIncrement: {
+                  model.updateSettings {
+                    let current = $0.chargeLimitSettings.pauseOnHighTemperatureCelsius
+                    $0.chargeLimitSettings.pauseOnHighTemperatureCelsius = current <= 0 ? 38 : min(48, current + 1)
+                  }
+                },
+                onDecrement: {
+                  model.updateSettings {
+                    let current = $0.chargeLimitSettings.pauseOnHighTemperatureCelsius
+                    $0.chargeLimitSettings.pauseOnHighTemperatureCelsius = current <= 35 ? 0 : current - 1
+                  }
                 }
-              },
-              onDecrement: {
-                model.updateSettings {
-                  let current = $0.chargeLimitSettings.pauseOnHighTemperatureCelsius
-                  $0.chargeLimitSettings.pauseOnHighTemperatureCelsius = current <= 35 ? 0 : current - 1
-                }
-              }
-            )
-            .labelsHidden()
+              )
+              .labelsHidden()
+            }
           }
-        }
-        .disabled(!settings.isEnabled)
 
-        if settings.isEnabled {
           SettingsRow(
             L10n.string("One-Time Top-Up"),
             desc: L10n.string("Temporarily allow charging to 100%; resets automatically once full or unplugged.")

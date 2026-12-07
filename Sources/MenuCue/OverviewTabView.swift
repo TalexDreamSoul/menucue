@@ -387,11 +387,13 @@ struct OverviewTabView: View {
           VStack(alignment: .trailing, spacing: 2) {
             Text(battery.isOnAC == true ? L10n.string("AC Power") : L10n.string("Battery Power"))
               .font(.system(size: 10.5, weight: .semibold))
-            if let flow = battery.flow {
-              Text(String(format: "%+.1f W", flow.watts))
+            if let formattedWatts = battery.formattedFlowWatts,
+               let effectiveWatts = battery.effectiveFlowWatts
+            {
+              Text(formattedWatts)
                 .font(.system(size: 10, weight: .medium, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(flow.watts < 0 ? .orange : .green)
+                .foregroundStyle(effectiveWatts < -0.5 ? .orange : (effectiveWatts > 0.5 ? .green : .secondary))
             }
           }
         }

@@ -273,18 +273,25 @@ struct StatusTabView: View {
             .font(.system(size: 26, weight: .semibold, design: .rounded))
             .monospacedDigit()
 
-          if let flow = battery.flow {
-            Text(String(format: "%+.1f W", flow.watts))
+          if let formattedWatts = battery.formattedFlowWatts,
+             let effectiveWatts = battery.effectiveFlowWatts
+          {
+            Text(formattedWatts)
               .font(.system(size: 11.5, weight: .semibold, design: .rounded))
               .monospacedDigit()
-              .foregroundStyle(flow.watts < -0.5 ? .orange : (flow.watts > 0.5 ? .green : .secondary))
+              .foregroundStyle(effectiveWatts < -0.5 ? .orange : (effectiveWatts > 0.5 ? .green : .secondary))
               .padding(.leading, 4)
           }
 
           Spacer()
 
           VStack(alignment: .trailing, spacing: 2) {
-            Text(battery.isOnAC == true ? L10n.string("AC Power") : L10n.string("Battery Power"))
+            Text(
+              battery.isOnAC == true
+                ? (battery.telemetry?.adapterRatedWatts.map { L10n.format("%dW AC Power", $0) }
+                  ?? L10n.string("AC Power"))
+                : L10n.string("Battery Power")
+            )
               .font(.system(size: 10.5, weight: .semibold))
             if let minutes = battery.conservativeRuntimeMinutes {
               Text(L10n.format("Est. %@ left", String(format: "%d:%02d", minutes / 60, minutes % 60)))

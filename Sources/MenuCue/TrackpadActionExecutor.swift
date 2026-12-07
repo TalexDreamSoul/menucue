@@ -36,13 +36,18 @@ struct TrackpadActionExecutionResult: Equatable {
 
   /// A failure this file words itself: the literal is a catalog key and is translated on
   /// the way out.
-  static func failure(key: String, settingsURL: URL? = nil, showsHUD: Bool = true) -> Self {
+  static func failure(
+    key: String,
+    symbolName: String? = nil,
+    settingsURL: URL? = nil,
+    showsHUD: Bool = true
+  ) -> Self {
     Self(
       message: L10n.string(key),
       isFailure: true,
       settingsURL: settingsURL,
       level: nil,
-      symbolName: nil,
+      symbolName: symbolName,
       showsHUD: showsHUD
     )
   }
@@ -176,7 +181,46 @@ private enum TrackpadBackendResult<Value> {
   case success(Value)
   /// A catalog key worded in this file, not a message from CoreAudio or DisplayServices —
   /// neither of those hands back anything a user could read.
-  case failure(key: String)
+  case failure(key: String, symbolName: String? = nil)
+}
+
+/// Pure brightness target selector so Sidecar and non-DisplayServices external monitor
+/// fallback behavior can be verified without physical multi-display hardware.
+enum DisplayBrightnessTargetPolicy {
+  struct Candidate: Equatable {
+    let id: CGDirectDisplayID
+    let isBuiltIn: Bool
+    let supportsBrightness: Bool
+    let isSidecar: Bool
+  }
+
+  enum Target: Equatable {
+    case direct(CGDirectDisplayID)
+    case builtInFallback(CGDirectDisplayID)
+    case unsupported(isSidecar: Bool)
+  }
+
+  static func selectTarget(
+    pointerDisplayID: CGDirectDisplayID?,
+    candidates: [Candidate],
+    allowsBuiltInFallback: Bool
+  ) -> Target {
+    let pointerCandidate = pointerDisplayID.flatMap { id in
+      candidates.first { $0.id == id }
+    }
+    if let pointerCandidate, pointerCandidate.supportsBrightness {
+      return .direct(pointerCandidate.id)
+    }
+    if allowsBuiltInFallback {
+      if let builtIn = candidates.first(where: { $0.isBuiltIn && $0.supportsBrightness }) {
+        return .builtInFallback(builtIn.id)
+      }
+      if let anySupported = candidates.first(where: \.supportsBrightness) {
+        return .builtInFallback(anySupported.id)
+      }
+    }
+    return .unsupported(isSidecar: pointerCandidate?.isSidecar ?? false)
+  }
 }
 
 private enum TrackpadWindowPlacementCommand {
@@ -254,12 +298,17 @@ final class TrackpadActionExecutor {
     feedbackHUDEnabled: Bool,
     hapticFeedbackEnabled: Bool,
     continuous: Bool,
-    continuousTravel: Double = 0
+    continuousTravel: Double = 0,
+    fallsBackToBuiltInBrightness: Bool = true
   ) -> TrackpadActionExecutionResult {
     let result: TrackpadActionExecutionResult
     switch action.kind {
     case .systemControl:
-      result = executeSystemControl(action.systemControl, continuousTravel: continuousTravel)
+      result = executeSystemControl(
+        action.systemControl,
+        continuousTravel: continuousTravel,
+        fallsBackToBuiltInBrightness: fallsBackToBuiltInBrightness
+      )
     case .quickAction:
       result = performQuickAction(storageValue: action.quickActionStorageValue)
     case .keyboardShortcut:
@@ -339,7 +388,8 @@ final class TrackpadActionExecutor {
 
   private func executeSystemControl(
     _ control: TrackpadSystemControl,
-    continuousTravel: Double
+    continuousTravel: Double,
+    fallsBackToBuiltInBrightness: Bool
   ) -> TrackpadActionExecutionResult {
     switch control {
     case .volumeUp:
@@ -349,13 +399,16 @@ final class TrackpadActionExecutor {
     case .toggleMute:
       return adjustVolume(.toggleMute)
     case .brightnessUp:
-      return adjustBrightness(.increment(0.05))
+      return adjustBrightness(.increment(0.05), fallsBackToBuiltIn: fallsBackToBuiltInBrightness)
     case .brightnessDown:
-      return adjustBrightness(.decrement(0.05))
+      return adjustBrightness(.decrement(0.05), fallsBackToBuiltIn: fallsBackToBuiltInBrightness)
     case .continuousVolume:
       return adjustVolume(continuousAdjustment(for: continuousTravel))
     case .continuousBrightness:
-      return adjustBrightness(continuousAdjustment(for: continuousTravel))
+      return adjustBrightness(
+        continuousAdjustment(for: continuousTravel),
+        fallsBackToBuiltIn: fallsBackToBuiltInBrightness
+      )
     }
   }
 
@@ -565,17 +618,20 @@ final class TrackpadActionExecutor {
         level: observed.muted ? 0 : Double(observed.scalar),
         symbolName: observed.muted ? "speaker.slash.fill" : "speaker.wave.2.fill"
       )
-    case .failure(let reasonKey):
-      return .failure(key: reasonKey)
+    case .failure(let reasonKey, let symbolName):
+      return .failure(key: reasonKey, symbolName: symbolName)
     }
   }
 
-  private func adjustBrightness(_ adjustment: TrackpadDirectAdjustment) -> TrackpadActionExecutionResult {
-    switch brightnessController.apply(adjustment) {
+  private func adjustBrightness(
+    _ adjustment: TrackpadDirectAdjustment,
+    fallsBackToBuiltIn: Bool
+  ) -> TrackpadActionExecutionResult {
+    switch brightnessController.apply(adjustment, allowsBuiltInFallback: fallsBackToBuiltIn) {
     case .success(let observed):
       return .success(observed.message, level: Double(observed.value), symbolName: "sun.max.fill")
-    case .failure(let reasonKey):
-      return .failure(key: reasonKey)
+    case .failure(let reasonKey, let symbolName):
+      return .failure(key: reasonKey, symbolName: symbolName)
     }
   }
 
@@ -866,7 +922,14 @@ final class TrackpadActionExecutor {
 
   private func screenUnderPointer() -> NSScreen? {
     let point = NSEvent.mouseLocation
-    return NSScreen.screens.first { $0.frame.contains(point) }
+    let screens = NSScreen.screens
+    if let index = TrackpadFeedbackHUDLayout.screenIndexContainingOrNearest(
+      point: point,
+      in: screens.map(\.frame)
+    ) {
+      return screens[index]
+    }
+    return NSScreen.main
   }
 }
 
@@ -1136,22 +1199,85 @@ private final class DisplayBrightnessController {
     symbols = nil
   }
 
-  func apply(_ adjustment: TrackpadDirectAdjustment) -> TrackpadBackendResult<ObservedBrightness> {
+  func apply(
+    _ adjustment: TrackpadDirectAdjustment,
+    allowsBuiltInFallback: Bool = true
+  ) -> TrackpadBackendResult<ObservedBrightness> {
     guard case .toggleMute = adjustment else {
-      return applyBrightness(adjustment)
+      return applyBrightness(adjustment, allowsBuiltInFallback: allowsBuiltInFallback)
     }
     return .failure(key: "Mute is not a display brightness action.")
   }
 
-  private func applyBrightness(_ adjustment: TrackpadDirectAdjustment) -> TrackpadBackendResult<ObservedBrightness> {
-    guard let displayID = displayUnderPointer() else {
-      return .failure(key: "No supported display is under the pointer.")
-    }
+  private func applyBrightness(
+    _ adjustment: TrackpadDirectAdjustment,
+    allowsBuiltInFallback: Bool
+  ) -> TrackpadBackendResult<ObservedBrightness> {
     guard let symbols = loadSymbols() else {
-      return .failure(key: "Display brightness control is unavailable on this Mac.")
+      return .failure(
+        key: "Display brightness control is unavailable on this Mac.",
+        symbolName: "sun.max.trianglebadge.exclamationmark"
+      )
     }
+
+    let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
+    let screens = NSScreen.screens
+    let candidates: [DisplayBrightnessTargetPolicy.Candidate] = screens.compactMap { screen in
+      guard let screenNumber = screen.deviceDescription[screenNumberKey] as? NSNumber else {
+        return nil
+      }
+      let id = CGDirectDisplayID(screenNumber.uint32Value)
+      let isBuiltIn = CGDisplayIsBuiltin(id) != 0
+      let isSidecar = TrackpadInputOwnershipPolicy.isSidecarDisplay(
+        localizedName: screen.localizedName,
+        isBuiltIn: isBuiltIn,
+        vendorNumber: CGDisplayVendorNumber(id)
+      )
+      let supports = symbols.brightness(id) != nil
+      return DisplayBrightnessTargetPolicy.Candidate(
+        id: id,
+        isBuiltIn: isBuiltIn,
+        supportsBrightness: supports,
+        isSidecar: isSidecar
+      )
+    }
+
+    let pointerDisplayID = displayUnderPointer(screens: screens)
+    let target = DisplayBrightnessTargetPolicy.selectTarget(
+      pointerDisplayID: pointerDisplayID,
+      candidates: candidates,
+      allowsBuiltInFallback: allowsBuiltInFallback
+    )
+
+    let displayID: CGDirectDisplayID
+    let usedBuiltInFallback: Bool
+    switch target {
+    case .direct(let id):
+      displayID = id
+      usedBuiltInFallback = false
+    case .builtInFallback(let id):
+      displayID = id
+      usedBuiltInFallback = true
+    case .unsupported(let isSidecar):
+      if pointerDisplayID == nil && candidates.isEmpty {
+        return .failure(
+          key: "No supported display is under the pointer.",
+          symbolName: "sun.max.trianglebadge.exclamationmark"
+        )
+      }
+      return .failure(
+        key: isSidecar
+          ? "Sidecar display brightness is controlled on iPad."
+          : "The display under the pointer does not expose brightness control.",
+        symbolName: "sun.max.trianglebadge.exclamationmark"
+      )
+    }
+
     guard let current = symbols.brightness(displayID) else {
-      return .failure(key: "The display under the pointer does not expose brightness control.")
+      return .failure(
+        key: "The display under the pointer does not expose brightness control.",
+        symbolName: "sun.max.trianglebadge.exclamationmark"
+      )
     }
 
     let requested: Float
@@ -1170,12 +1296,18 @@ private final class DisplayBrightnessController {
     }
 
     guard symbols.setBrightness(requested, displayID: displayID), let observed = symbols.brightness(displayID) else {
-      return .failure(key: "macOS did not apply the requested display brightness.")
+      return .failure(
+        key: "macOS did not apply the requested display brightness.",
+        symbolName: "sun.max.trianglebadge.exclamationmark"
+      )
     }
     guard abs(observed - requested) <= 0.02 else {
-      return .failure(key: "The display reported a different brightness after the change.")
+      return .failure(
+        key: "The display reported a different brightness after the change.",
+        symbolName: "sun.max.trianglebadge.exclamationmark"
+      )
     }
-    return .success(ObservedBrightness(value: observed))
+    return .success(ObservedBrightness(value: observed, usedBuiltInFallback: usedBuiltInFallback))
   }
 
   private func loadSymbols() -> DisplayServicesSymbols? {
@@ -1185,20 +1317,29 @@ private final class DisplayBrightnessController {
     return loaded
   }
 
-  private func displayUnderPointer() -> CGDirectDisplayID? {
+  private func displayUnderPointer(screens: [NSScreen]) -> CGDirectDisplayID? {
     let point = NSEvent.mouseLocation
-    guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else { return nil }
+    guard let index = TrackpadFeedbackHUDLayout.screenIndexContainingOrNearest(
+      point: point,
+      in: screens.map(\.frame)
+    ) else { return nil }
     let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
-    guard let screenNumber = screen.deviceDescription[screenNumberKey] as? NSNumber else { return nil }
+    guard let screenNumber = screens[index].deviceDescription[screenNumberKey] as? NSNumber else {
+      return nil
+    }
     return CGDirectDisplayID(screenNumber.uint32Value)
   }
 }
 
 private struct ObservedBrightness {
   let value: Float
+  let usedBuiltInFallback: Bool
 
   var message: String {
-    L10n.format("Brightness %d%%", Int((value * 100).rounded()))
+    let percent = Int((value * 100).rounded())
+    return usedBuiltInFallback
+      ? L10n.format("Built-in Brightness %d%%", percent)
+      : L10n.format("Brightness %d%%", percent)
   }
 }
 

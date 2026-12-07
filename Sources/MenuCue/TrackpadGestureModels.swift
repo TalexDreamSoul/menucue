@@ -511,6 +511,13 @@ struct TrackpadGestureSettings: Codable, Equatable {
   var hapticFeedbackEnabled: Bool
   var feedbackHUDEnabled: Bool
   var suppressesClickAfterMultiFingerTap: Bool
+  /// Automatically pauses local host-Mac gestures while Universal Control steers another Mac/iPad.
+  var pausesDuringUniversalControl: Bool
+  /// Optional pause when mirroring displays (off by default so Sidecar Mirroring keeps gestures working).
+  var pausesOnMirroredDisplay: Bool
+  /// When the pointer sits on Sidecar or an external monitor lacking DisplayServices brightness,
+  /// fall back to adjusting the built-in display brightness instead of reporting an error.
+  var fallsBackToBuiltInBrightness: Bool
   var edgeWidth: Double
   var sensitivity: Double
   var rules: [TrackpadGestureRule]
@@ -520,6 +527,9 @@ struct TrackpadGestureSettings: Codable, Equatable {
     hapticFeedbackEnabled: Bool = true,
     feedbackHUDEnabled: Bool = true,
     suppressesClickAfterMultiFingerTap: Bool = false,
+    pausesDuringUniversalControl: Bool = true,
+    pausesOnMirroredDisplay: Bool = false,
+    fallsBackToBuiltInBrightness: Bool = true,
     edgeWidth: Double = 0.08,
     sensitivity: Double = 1,
     rules: [TrackpadGestureRule] = TrackpadGestureSettings.presetRules
@@ -528,10 +538,38 @@ struct TrackpadGestureSettings: Codable, Equatable {
     self.hapticFeedbackEnabled = hapticFeedbackEnabled
     self.feedbackHUDEnabled = feedbackHUDEnabled
     self.suppressesClickAfterMultiFingerTap = suppressesClickAfterMultiFingerTap
+    self.pausesDuringUniversalControl = pausesDuringUniversalControl
+    self.pausesOnMirroredDisplay = pausesOnMirroredDisplay
+    self.fallsBackToBuiltInBrightness = fallsBackToBuiltInBrightness
     self.edgeWidth = edgeWidth
     self.sensitivity = sensitivity
     self.rules = rules
     self = normalized
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      isEnabled: try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false,
+      hapticFeedbackEnabled: try container.decodeIfPresent(Bool.self, forKey: .hapticFeedbackEnabled) ?? true,
+      feedbackHUDEnabled: try container.decodeIfPresent(Bool.self, forKey: .feedbackHUDEnabled) ?? true,
+      suppressesClickAfterMultiFingerTap: try container.decodeIfPresent(
+        Bool.self, forKey: .suppressesClickAfterMultiFingerTap
+      ) ?? false,
+      pausesDuringUniversalControl: try container.decodeIfPresent(
+        Bool.self, forKey: .pausesDuringUniversalControl
+      ) ?? true,
+      pausesOnMirroredDisplay: try container.decodeIfPresent(
+        Bool.self, forKey: .pausesOnMirroredDisplay
+      ) ?? false,
+      fallsBackToBuiltInBrightness: try container.decodeIfPresent(
+        Bool.self, forKey: .fallsBackToBuiltInBrightness
+      ) ?? true,
+      edgeWidth: try container.decodeIfPresent(Double.self, forKey: .edgeWidth) ?? 0.08,
+      sensitivity: try container.decodeIfPresent(Double.self, forKey: .sensitivity) ?? 1,
+      rules: try container.decodeIfPresent([TrackpadGestureRule].self, forKey: .rules)
+        ?? TrackpadGestureSettings.presetRules
+    )
   }
 
   static let `default` = TrackpadGestureSettings()

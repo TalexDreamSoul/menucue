@@ -244,25 +244,20 @@ struct GeneralSettingsView: View {
           }
         }
 
-        SettingsRowToggle(
-          L10n.string("Apply to macOS system appearance"),
-          desc: systemAppearanceDescription,
-          isOn: model.settingsBinding(\.appliesSystemAppearance)
-        )
-        .disabled(model.settings.appearanceMode == .system)
+        if model.settings.appearanceMode != .system {
+          SettingsRowToggle(
+            L10n.string("Apply to macOS system appearance"),
+            desc: systemAppearanceDescription,
+            isOn: model.settingsBinding(\.appliesSystemAppearance)
+          )
+        }
 
         SettingsRowSegmented(
           L10n.string("Animation effects"),
+          desc: L10n.string("Keeps the main value transitions and lowers the cost of continuous frames; treated as Minimal whenever the system Reduce Motion setting is on."),
           selection: animationQualityIndex,
           options: AnimationQuality.allCases.map(\.title)
         )
-
-        SettingsRow(
-          L10n.string("What Elegant Means"),
-          desc: L10n.string("Keeps the main value transitions and lowers the cost of continuous frames; treated as Minimal whenever the system Reduce Motion setting is on.")
-        ) {
-          SettingsChip(L10n.string("Default"))
-        }
       }
 
       if let failure = model.systemAppearanceFailure {

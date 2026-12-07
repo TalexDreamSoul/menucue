@@ -777,33 +777,72 @@ struct SettingsTableColumns: Layout {
   }
 }
 
+/// Apple System Settings–style colored rounded-square badge carrying a crisp white SF Symbol.
+struct SettingsIconBadge: View {
+  let systemImage: String
+  let tint: Color
+  var size: CGFloat = 20
+
+  var body: some View {
+    let radius = size * 0.27
+    ZStack {
+      RoundedRectangle(cornerRadius: radius, style: .continuous)
+        .fill(
+          LinearGradient(
+            colors: [tint.opacity(0.92), tint],
+            startPoint: .top,
+            endPoint: .bottom
+          )
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .stroke(Color.white.opacity(0.22), lineWidth: 0.6)
+        )
+      Image(systemName: systemImage)
+        .font(.system(size: size * 0.54, weight: .semibold))
+        .foregroundStyle(.white)
+    }
+    .frame(width: size, height: size)
+    .shadow(color: tint.opacity(0.22), radius: size > 24 ? 3 : 1, y: 1)
+    .accessibilityHidden(true)
+  }
+}
+
 /// Pane title block. `status` renders the design document's live status pill
 /// ("时钟运行中") opposite the title.
 struct SettingsPaneHeader<Accessory: View>: View {
   let title: String
   let subtitle: String
   let systemImage: String
+  let tint: Color?
   @ViewBuilder let accessory: Accessory
 
   init(
     _ title: String,
     subtitle: String,
     systemImage: String,
+    tint: Color? = nil,
     @ViewBuilder accessory: () -> Accessory = { EmptyView() }
   ) {
     self.title = title
     self.subtitle = subtitle
     self.systemImage = systemImage
+    self.tint = tint
     self.accessory = accessory()
   }
 
   var body: some View {
     HStack(alignment: .center, spacing: SettingsMetrics.rowSpacing) {
-      VStack(alignment: .leading, spacing: 4) {
+      if let tint {
+        SettingsIconBadge(systemImage: systemImage, tint: tint, size: 34)
+      }
+      VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 8) {
-          Image(systemName: systemImage)
-            .font(.system(size: 17, weight: .medium))
-            .foregroundStyle(.secondary)
+          if tint == nil {
+            Image(systemName: systemImage)
+              .font(.system(size: 17, weight: .medium))
+              .foregroundStyle(.secondary)
+          }
           Text(title)
             .font(.system(size: 19, weight: .semibold))
         }

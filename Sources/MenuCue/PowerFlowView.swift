@@ -212,8 +212,10 @@ struct PowerFlowView: View {
       return L10n.string("Direct AC · Battery Resting")
     case .batteryAssist:
       return L10n.string("Battery Assist · High Load")
-    case .onBattery:
-      return L10n.string("On Battery Power")
+    case .onBattery(let dischargeW):
+      return dischargeW >= 0.05
+        ? L10n.string("Discharging")
+        : L10n.string("On Battery · Idle")
     }
   }
 
@@ -249,6 +251,7 @@ struct PowerFlowView: View {
         }
 
         ForEach(layout.ribbons) { ribbon in
+          let isIdleRibbon = ribbon.watts < 0.05
           let shape = RibbonShape(
             startX: ribbon.start.x, endX: ribbon.end.x,
             startY: ribbon.start.y, startThickness: ribbon.startThickness,
@@ -258,10 +261,12 @@ struct PowerFlowView: View {
           shape
             .fill(Self.haloGradient(for: ribbon.palette))
             .blur(radius: 4)
-            .opacity(colorScheme == .dark ? 0.55 : 0.30)
+            .opacity(isIdleRibbon ? 0.12 : (colorScheme == .dark ? 0.55 : 0.30))
 
           // Core saturated energy band
-          shape.fill(Self.ribbonGradient(for: ribbon.palette))
+          shape
+            .fill(Self.ribbonGradient(for: ribbon.palette))
+            .opacity(isIdleRibbon ? 0.38 : 1.0)
 
           // Hairline specular top edge
           RibbonEdgeShape(
@@ -270,11 +275,11 @@ struct PowerFlowView: View {
             endY: ribbon.end.y - ribbon.endThickness / 2
           )
           .stroke(
-            ribbon.palette.coreGlow.opacity(colorScheme == .dark ? 0.42 : 0.28),
+            ribbon.palette.coreGlow.opacity(isIdleRibbon ? 0.14 : (colorScheme == .dark ? 0.42 : 0.28)),
             lineWidth: 0.75
           )
 
-          if let shimmerPhase {
+          if let shimmerPhase, !isIdleRibbon {
             shape.fill(Self.shimmer(phase: shimmerPhase, palette: ribbon.palette))
 
             // Traveling energy pulse dot along the center S-curve
@@ -440,19 +445,20 @@ struct PowerFlowView: View {
 
   private func wattageBadge(_ watts: Double, palette: RibbonPalette) -> some View {
     let dark = colorScheme == .dark
-    return Text(String(format: "%.1f W", watts))
+    let label = watts < 0.05 ? L10n.string("Idle") : String(format: "%.1f W", watts)
+    return Text(label)
       .font(.system(size: 10.5, weight: .bold, design: .rounded))
       .monospacedDigit()
-      .foregroundStyle(dark ? Color.white : Color.primary)
+      .foregroundStyle(watts < 0.05 ? Color.secondary : (dark ? Color.white : Color.primary))
       .padding(.horizontal, 7)
       .padding(.vertical, 2.5)
       .background(
-        (dark ? Color.black.opacity(0.62) : Color(nsColor: .windowBackgroundColor).opacity(0.86)),
+        (dark ? Color.black.opacity(0.62) : Color(nsColor: .windowBackgroundColor).opacity(0.90)),
         in: Capsule()
       )
       .overlay(
         Capsule()
-          .stroke(palette.endColor.opacity(dark ? 0.48 : 0.40), lineWidth: 0.75)
+          .stroke(palette.endColor.opacity(watts < 0.05 ? 0.22 : (dark ? 0.48 : 0.40)), lineWidth: 0.75)
       )
       .shadow(color: Color.black.opacity(dark ? 0.35 : 0.10), radius: 3, y: 1)
       .menuCueNumericTransition(value: watts, importance: .primary)
@@ -776,12 +782,20 @@ struct PowerFlowView: View {
     height: CGFloat,
     chipHeight: CGFloat
   ) -> FlowNode {
-    FlowNode(
+    let valueText: String
+    if watts < 0.05 {
+      valueText = "—"
+    } else if watts < 10 {
+      valueText = String(format: "%.1fW", watts)
+    } else {
+      valueText = String(format: "%.0fW", watts)
+    }
+    return FlowNode(
       id: "system",
       role: .system,
       symbol: "laptopcomputer",
       label: L10n.string("System"),
-      value: String(format: "%.0fW", watts),
+      value: valueText,
       badge: nil,
       title: L10n.string("System"),
       frame: chipFrame(x: x, centerY: centerY, chipHeight: chipHeight, in: height)

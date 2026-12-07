@@ -381,21 +381,28 @@ struct SystemPowerDiagnosticsProbe: PowerDiagnosticsProbing {
       else { continue }
 
       let sourceState = values[kIOPSPowerSourceStateKey] as? String
-      let onAC = sourceState.map { $0 == kIOPSACPowerValue }
+      let iopsOnAC = sourceState.map { $0 == kIOPSACPowerValue }
       let charging = values[kIOPSIsChargingKey] as? Bool
       let time = values[kIOPSTimeToEmptyKey] as? Int
       // Read AppleSmartBattery directly in-process via IOKit (~0.3 ms, zero fork/pipe).
       // Only fall back to `/usr/sbin/ioreg` if the IOKit dictionary is unavailable.
       let flow: BatteryFlow?
       var telemetry: PowerTelemetry?
+      var externalConnected: Bool?
       if let props = Self.readSmartBatteryProperties() {
         flow = Self.parseBatteryFlow(from: props)
         telemetry = Self.parsePowerTelemetry(from: props)
+        externalConnected = props["ExternalConnected"] as? Bool
       } else {
         let registry = try? runner.run("/usr/sbin/ioreg", arguments: ["-rn", "AppleSmartBattery"])
         flow = registry.flatMap { try? PowerDiagnosticsParser.parseBatteryRegistry($0.standardOutput) }
         telemetry = registry.flatMap { PowerDiagnosticsParser.parsePowerTelemetry($0.standardOutput) }
       }
+      let onAC = Self.reconcileIsOnAC(
+        iopsOnAC: iopsOnAC,
+        externalConnected: externalConnected,
+        systemInWatts: telemetry?.systemInWatts
+      )
       if let smcTemp = SystemSensorReader.readBatteryTemperatureCelsius() {
         if telemetry == nil {
           telemetry = PowerTelemetry(temperatureCelsius: smcTemp)
@@ -412,6 +419,19 @@ struct SystemPowerDiagnosticsProbe: PowerDiagnosticsProbing {
         telemetry: telemetry)
     }
     return nil
+  }
+
+  /// Reconciles IOPS's cached `Power Source State` with live `AppleSmartBattery` hardware
+  /// flags so brief USB-C PD handshakes or IOPS lag never report an AC-powered Mac as on battery.
+  static func reconcileIsOnAC(
+    iopsOnAC: Bool?,
+    externalConnected: Bool?,
+    systemInWatts: Double?
+  ) -> Bool? {
+    if iopsOnAC == false, externalConnected == true, (systemInWatts ?? 0) > 0.5 {
+      return true
+    }
+    return iopsOnAC ?? externalConnected
   }
 
   static func readSmartBatteryProperties() -> [String: Any]? {

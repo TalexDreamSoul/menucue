@@ -92,52 +92,53 @@ struct PanelSettingsView: View {
             set: { value in model.updateSettings { $0.notchCueSettings.isEnabled = value } }
           )
         )
-        SettingsRowToggle(
-          L10n.string("Show event cues"),
-          desc: L10n.string(
-            "Briefly expands when AI Agent tasks finish, battery thermal guard triggers, or charge limit activates."
-          ),
-          isOn: Binding(
-            get: { cue.showEventCues },
-            set: { value in model.updateSettings { $0.notchCueSettings.showEventCues = value } }
-          )
-        )
-        .disabled(!cue.isEnabled)
-
-        SettingsRowToggle(
-          L10n.string("Enable drag-to-notch File Shelf"),
-          desc: L10n.string(
-            "Drag any file to the top-center notch edge to stash, drag out to another app, or share via AirDrop."
-          ),
-          isOn: Binding(
-            get: { cue.enableFileShelf },
-            set: { value in model.updateSettings { $0.notchCueSettings.enableFileShelf = value } }
-          )
-        )
-        .disabled(!cue.isEnabled)
-
-        SettingsRow(
-          L10n.string("Auto-hide event cues"),
-          desc: L10n.string("Pauses automatically while the pointer hovers over the capsule.")
-        ) {
-          HStack(spacing: 10) {
-            Text(String(format: "%.1fs", cue.autoHideSeconds))
-              .font(.system(size: 12, design: .rounded))
-              .monospacedDigit()
-              .frame(width: 44, alignment: .trailing)
-            Stepper(
-              "",
-              onIncrement: {
-                model.updateSettings { $0.notchCueSettings.autoHideSeconds = min(12, $0.notchCueSettings.autoHideSeconds + 0.5) }
-              },
-              onDecrement: {
-                model.updateSettings { $0.notchCueSettings.autoHideSeconds = max(2.5, $0.notchCueSettings.autoHideSeconds - 0.5) }
-              }
+        if cue.isEnabled {
+          SettingsRowToggle(
+            L10n.string("Show event cues"),
+            desc: L10n.string(
+              "Briefly expands when AI Agent tasks finish, battery thermal guard triggers, or charge limit activates."
+            ),
+            isOn: Binding(
+              get: { cue.showEventCues },
+              set: { value in model.updateSettings { $0.notchCueSettings.showEventCues = value } }
             )
-            .labelsHidden()
+          )
+
+          SettingsRowToggle(
+            L10n.string("Enable drag-to-notch File Shelf"),
+            desc: L10n.string(
+              "Drag any file to the top-center notch edge to stash, drag out to another app, or share via AirDrop."
+            ),
+            isOn: Binding(
+              get: { cue.enableFileShelf },
+              set: { value in model.updateSettings { $0.notchCueSettings.enableFileShelf = value } }
+            )
+          )
+
+          if cue.showEventCues {
+            SettingsRow(
+              L10n.string("Auto-hide event cues"),
+              desc: L10n.string("Pauses automatically while the pointer hovers over the capsule.")
+            ) {
+              HStack(spacing: 10) {
+                Text(String(format: "%.1fs", cue.autoHideSeconds))
+                  .font(.system(size: 12, design: .rounded))
+                  .monospacedDigit()
+                  .frame(width: 44, alignment: .trailing)
+                Stepper(
+                  "",
+                  onIncrement: {
+                    model.updateSettings { $0.notchCueSettings.autoHideSeconds = min(12, $0.notchCueSettings.autoHideSeconds + 0.5) }
+                  },
+                  onDecrement: {
+                    model.updateSettings { $0.notchCueSettings.autoHideSeconds = max(2.5, $0.notchCueSettings.autoHideSeconds - 0.5) }
+                  }
+                )
+                .labelsHidden()
+              }
+            }
           }
         }
-        .disabled(!cue.isEnabled || !cue.showEventCues)
       }
     }
   }

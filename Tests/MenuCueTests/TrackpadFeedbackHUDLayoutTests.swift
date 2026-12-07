@@ -111,4 +111,56 @@ final class TrackpadFeedbackHUDLayoutTests: XCTestCase {
       "the inset gives way so the whole panel stays on a screen shorter than the inset"
     )
   }
+
+  func testLevelReadoutParserSplitsTitleAndTrailingPercentage() {
+    let zh = TrackpadFeedbackHUDLayout.parseLevelReadout("亮度 76%")
+    XCTAssertEqual(zh.title, "亮度")
+    XCTAssertEqual(zh.value, "76%")
+
+    let en = TrackpadFeedbackHUDLayout.parseLevelReadout("Built-in Brightness 84%")
+    XCTAssertEqual(en.title, "Built-in Brightness")
+    XCTAssertEqual(en.value, "84%")
+
+    let muted = TrackpadFeedbackHUDLayout.parseLevelReadout("已静音")
+    XCTAssertEqual(muted.title, "已静音")
+    XCTAssertNil(muted.value)
+  }
+
+  func testAdaptiveToastExpandsForLongMessagesInsteadOfTruncatingAt236() {
+    let short = TrackpadFeedbackHUDLayout.adaptiveToastSize(singleLineTextWidth: 72, hasIcon: true)
+    XCTAssertEqual(short.size.width, TrackpadFeedbackHUDLayout.minimumToastWidth)
+    XCTAssertEqual(short.size.height, TrackpadFeedbackHUDLayout.singleLineToastHeight)
+    XCTAssertFalse(short.wrapsToTwoLines)
+
+    let chineseError = TrackpadFeedbackHUDLayout.adaptiveToastSize(singleLineTextWidth: 224, hasIcon: true)
+    XCTAssertGreaterThan(chineseError.size.width, TrackpadFeedbackHUDLayout.panelSize.width)
+    XCTAssertLessThanOrEqual(chineseError.size.width, TrackpadFeedbackHUDLayout.maximumToastWidth)
+    XCTAssertFalse(chineseError.wrapsToTwoLines)
+
+    let veryLong = TrackpadFeedbackHUDLayout.adaptiveToastSize(singleLineTextWidth: 420, hasIcon: true)
+    XCTAssertEqual(veryLong.size.width, TrackpadFeedbackHUDLayout.maximumToastWidth)
+    XCTAssertEqual(veryLong.size.height, TrackpadFeedbackHUDLayout.twoLineToastHeight)
+    XCTAssertTrue(veryLong.wrapsToTwoLines)
+  }
+
+  func testScreenLookupIncludesDisplayEdgesAndFallsBackToNearest() {
+    let frames = [
+      CGRect(x: 0, y: 0, width: 2056, height: 1329),
+      CGRect(x: -2560, y: -111, width: 2560, height: 1440),
+    ]
+    XCTAssertEqual(
+      TrackpadFeedbackHUDLayout.screenIndexContainingOrNearest(
+        point: CGPoint(x: 2056, y: 500),
+        in: frames
+      ),
+      0
+    )
+    XCTAssertEqual(
+      TrackpadFeedbackHUDLayout.screenIndexContainingOrNearest(
+        point: CGPoint(x: -2600, y: 400),
+        in: frames
+      ),
+      1
+    )
+  }
 }

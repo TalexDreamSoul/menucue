@@ -9,37 +9,12 @@ struct MenuBarSettingsView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: SettingsMetrics.cardSpacing) {
-      extraMenuBarIconsCard
       MenuBarFormatSettingsView(model: model)
-      clockCarouselCard
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-
-  private var extraMenuBarIconsCard: some View {
-    SettingsCard(
-      L10n.string("Menu Bar Entry Points"),
-      desc: L10n.string(
-        "The clock capsule opens Calendar directly. Add dedicated icons to jump straight to Status or File Shelf."
-      )
-    ) {
-      SettingsRows {
-        SettingsRowToggle(
-          L10n.string("Show Status icon in menu bar"),
-          desc: L10n.string(
-            "Adds a compact waveform icon that opens System, Power Flow, and AI Agent Guard in one click."
-          ),
-          isOn: model.settingsBinding(\.showsStatusMenuBarItem)
-        )
-        SettingsRowToggle(
-          L10n.string("Show File Shelf icon in menu bar"),
-          desc: L10n.string(
-            "Adds a tray icon to toggle the Notch Cue File Shelf on displays without a notch."
-          ),
-          isOn: model.settingsBinding(\.showsFileShelfMenuBarItem)
-        )
+      if model.settings.menuBarFormat.statusItemContent == .clock {
+        clockCarouselCard
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private var clockCarouselCard: some View {
@@ -237,9 +212,8 @@ private struct MenuBarFormatSettingsView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: SettingsMetrics.cardSpacing) {
       statusItemCard
-      formatCard
-      if isStructuredMode {
-        structuredOptionsCard
+      if !isIconMode {
+        formatCard
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -251,37 +225,63 @@ private struct MenuBarFormatSettingsView: View {
     }
   }
 
-  /// What the status item *is*: the rotating clock, or a fixed icon.
+  /// Unified menu bar presence card: primary item (clock or icon) + optional quick-entry icons.
   private var statusItemCard: some View {
-    SettingsCard(L10n.string("Status item")) {
+    SettingsCard(
+      L10n.string("Menu Bar Entry Points"),
+      desc: L10n.string(
+        "The clock capsule opens Calendar directly. Add dedicated icons to jump straight to Status or File Shelf."
+      )
+    ) {
       SettingsRows {
         SettingsRowSegmented(
           L10n.string("Content"),
+          desc: L10n.string("Choose a live rotating clock or a minimal icon for the main status item."),
           selection: statusContentSelection,
           options: StatusBarContent.allCases.map(\.title)
         )
 
-        SettingsRowSelect(
-          L10n.string("Icon"),
+        if isIconMode {
+          SettingsRowSelect(
+            L10n.string("Icon"),
+            desc: L10n.string(
+              "Shows the selected icon in place of the rotating clock. Click it to open MenuCue."
+            ),
+            selection: formatBinding(\.statusItemIcon),
+            options: StatusBarIcon.allCases.map { (value: $0, label: $0.title) }
+          )
+
+          SettingsRow(L10n.string("Preview")) {
+            MenuBarFormatPreview(format: previewFormat, clock: previewClock)
+          }
+        }
+
+        SettingsRowToggle(
+          L10n.string("Show Status icon in menu bar"),
           desc: L10n.string(
-            "Shows the selected icon in place of the rotating clock. Click it to open MenuCue."
+            "Adds a compact waveform icon that opens System, Power Flow, and AI Agent Guard in one click."
           ),
-          selection: formatBinding(\.statusItemIcon),
-          options: StatusBarIcon.allCases.map { (value: $0, label: $0.title) }
+          isOn: model.settingsBinding(\.showsStatusMenuBarItem)
         )
-        .disabled(!isIconMode)
+
+        SettingsRowToggle(
+          L10n.string("Show File Shelf icon in menu bar"),
+          desc: L10n.string(
+            "Adds a tray icon to toggle the Notch Cue File Shelf on displays without a notch."
+          ),
+          isOn: model.settingsBinding(\.showsFileShelfMenuBarItem)
+        )
       }
     }
   }
 
-  /// How the clock renders. The pattern fields belong to Advanced mode and the whole
-  /// card is inert while the status item is an icon.
+  /// Unified Clock Format card: only shows controls that apply to the active mode (zero grayed-out dead rows).
   private var formatCard: some View {
     SettingsCard(
       L10n.string("Clock Format"),
-      desc: L10n.string(
-        "Uses Unicode date-field patterns, for example EEE MMM d and HH:mm:ss."
-      ),
+      desc: isAdvancedMode
+        ? L10n.string("Uses Unicode date-field patterns, for example EEE MMM d and HH:mm:ss.")
+        : L10n.string("Configure date, weekday, clock cycle, and live menu-bar preview."),
       action: {
         Button(L10n.string("Reset"), action: resetFormat)
           .buttonStyle(.bordered)
@@ -295,21 +295,47 @@ private struct MenuBarFormatSettingsView: View {
           options: MenuBarFormatMode.allCases.map(\.title)
         )
 
-        SettingsRowField(
-          L10n.string("Date pattern (empty hides date)"),
-          text: $advancedDateDraft,
-          fieldWidth: 190
-        )
-        .disabled(!isAdvancedMode)
-        .onChange(of: advancedDateDraft) { _ in commitAdvancedDraftIfValid() }
+        if isStructuredMode {
+          SettingsRowSelect(
+            L10n.string("Clock cycle"),
+            selection: formatBinding(\.clockCycle),
+            options: ClockCycle.allCases.map { (value: $0, label: $0.title) }
+          )
 
-        SettingsRowField(
-          L10n.string("Time pattern"),
-          text: $advancedTimeDraft,
-          fieldWidth: 190
-        )
-        .disabled(!isAdvancedMode)
-        .onChange(of: advancedTimeDraft) { _ in commitAdvancedDraftIfValid() }
+          SettingsRowToggle(L10n.string("Show seconds"), isOn: formatBinding(\.showsSeconds))
+
+          SettingsRowSelect(
+            L10n.string("Date"),
+            selection: formatBinding(\.dateStyle),
+            options: MenuBarDateStyle.allCases.map { (value: $0, label: $0.title) }
+          )
+
+          SettingsRowSelect(
+            L10n.string("Weekday"),
+            selection: formatBinding(\.weekdayStyle),
+            options: WeekdayStyle.allCases.map { (value: $0, label: $0.title) }
+          )
+
+          SettingsRowSelect(
+            L10n.string("Order"),
+            selection: formatBinding(\.segmentOrder),
+            options: MenuBarSegmentOrder.allCases.map { (value: $0, label: $0.title) }
+          )
+        } else {
+          SettingsRowField(
+            L10n.string("Date pattern (empty hides date)"),
+            text: $advancedDateDraft,
+            fieldWidth: 190
+          )
+          .onChange(of: advancedDateDraft) { _ in commitAdvancedDraftIfValid() }
+
+          SettingsRowField(
+            L10n.string("Time pattern"),
+            text: $advancedTimeDraft,
+            fieldWidth: 190
+          )
+          .onChange(of: advancedTimeDraft) { _ in commitAdvancedDraftIfValid() }
+        }
 
         SettingsRow(
           L10n.string("Preview"),
@@ -317,64 +343,14 @@ private struct MenuBarFormatSettingsView: View {
         ) {
           VStack(alignment: .trailing, spacing: 6) {
             MenuBarFormatPreview(format: previewFormat, clock: previewClock)
-            if let message = draftValidation.message, !isIconMode {
+            if let message = draftValidation.message {
               Label(message, systemImage: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(.orange)
             }
           }
         }
-
-        SettingsRowSelect(
-          L10n.string("Order"),
-          desc: L10n.string("In Advanced mode the pattern strings set their own order."),
-          selection: formatBinding(\.segmentOrder),
-          options: MenuBarSegmentOrder.allCases.map { (value: $0, label: $0.title) }
-        )
       }
-      .disabled(isIconMode)
-    }
-  }
-
-  /// The pickers Structured mode assembles the clock from. Their values survive a switch
-  /// to Advanced mode, where they are kept but take no effect.
-  private var structuredOptionsCard: some View {
-    SettingsCard(
-      L10n.string("Structured Options"),
-      desc: L10n.string("These values are kept but have no effect in Advanced mode."),
-      tone: .inset
-    ) {
-      if let editingHint {
-        SettingsRow(
-          L10n.string("How to edit these options"),
-          desc: editingHint
-        ) {
-          SettingsChip(L10n.string("Locked"), systemImage: "lock.fill", tint: .orange)
-        }
-      }
-
-      SettingsRows {
-        SettingsRowSelect(
-          L10n.string("Clock cycle"),
-          selection: formatBinding(\.clockCycle),
-          options: ClockCycle.allCases.map { (value: $0, label: $0.title) }
-        )
-
-        SettingsRowToggle(L10n.string("Show seconds"), isOn: formatBinding(\.showsSeconds))
-
-        SettingsRowSelect(
-          L10n.string("Date"),
-          selection: formatBinding(\.dateStyle),
-          options: MenuBarDateStyle.allCases.map { (value: $0, label: $0.title) }
-        )
-
-        SettingsRowSelect(
-          L10n.string("Weekday"),
-          selection: formatBinding(\.weekdayStyle),
-          options: WeekdayStyle.allCases.map { (value: $0, label: $0.title) }
-        )
-      }
-      .disabled(isIconMode || !isStructuredMode)
     }
   }
 
@@ -388,16 +364,6 @@ private struct MenuBarFormatSettingsView: View {
 
   private var isAdvancedMode: Bool {
     model.settings.menuBarFormat.mode == .advanced
-  }
-
-  private var editingHint: String? {
-    if isIconMode {
-      return L10n.string("Choose Clock in Status item › Content before editing these options.")
-    }
-    if !isStructuredMode {
-      return L10n.string("Choose Structured in Clock Format › Mode before editing these options.")
-    }
-    return nil
   }
 
   private var statusContentSelection: Binding<Int> {

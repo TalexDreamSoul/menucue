@@ -1065,10 +1065,10 @@ final class TrackpadGestureService: ObservableObject {
   @Published private(set) var lastRecognition: String?
   @Published private(set) var clickSuppressionStatus: TrackpadInputSuppressionStatus = .disabled
   @Published private(set) var edgeScrollSuppressionStatus: TrackpadInputSuppressionStatus = .disabled
-  /// The mirrored-display guard leaves native input untouched when AirPlay mirrors this Mac.
-  /// Universal Control has no public remote-focus API, so it intentionally stays local until
-  /// macOS itself hands the event stream to the other device.
+  /// Tracks whether local trackpad gestures are active or paused because Universal Control
+  /// handed input off to another Mac/iPad or because display-mirroring pause is enabled.
   @Published private(set) var inputOwnership: TrackpadInputOwnership = .local
+  @Published private(set) var displayEnvironment: TrackpadDisplayEnvironment = .current()
 
   private let engineQueue: DispatchQueue
   private let notificationCenter: NotificationCenter
@@ -1090,6 +1090,7 @@ final class TrackpadGestureService: ObservableObject {
   private var wakeObserver: NSObjectProtocol?
   private var sleepObserver: NSObjectProtocol?
   private var activationObserver: NSObjectProtocol?
+  private var screenParametersObserver: NSObjectProtocol?
   private var frontmostObserver: NSObjectProtocol?
   private var lastLiveContactPublication: TimeInterval = 0
   private var livePreviewRetainCount = 0
@@ -1279,7 +1280,11 @@ final class TrackpadGestureService: ObservableObject {
     hapticFeedbackEnabled: Bool
   ) {
     let ownership = inputOwnershipProvider()
-    guard ownership.acceptsLocalAutomation else {
+    let allowed = ownership.acceptsLocalAutomation(
+      pauseDuringUniversalControl: activeSettings.pausesDuringUniversalControl,
+      pauseOnMirroredDisplay: activeSettings.pausesOnMirroredDisplay
+    )
+    guard allowed else {
       publish(inputOwnership: ownership)
       return
     }
@@ -1323,7 +1328,11 @@ final class TrackpadGestureService: ObservableObject {
   private func receive(_ sourceFrame: TrackpadSourceFrame) {
     guard activeSettings.isEnabled else { return }
     let ownership = inputOwnershipProvider()
-    guard ownership.acceptsLocalAutomation else {
+    let allowed = ownership.acceptsLocalAutomation(
+      pauseDuringUniversalControl: activeSettings.pausesDuringUniversalControl,
+      pauseOnMirroredDisplay: activeSettings.pausesOnMirroredDisplay
+    )
+    guard allowed else {
       suspendAutomationForNonLocalInput(ownership)
       return
     }
@@ -1455,6 +1464,7 @@ final class TrackpadGestureService: ObservableObject {
     publish(lastRecognition: match.ruleName)
     let feedbackHUDEnabled = activeSettings.feedbackHUDEnabled
     let hapticFeedbackEnabled = activeSettings.hapticFeedbackEnabled
+    let fallsBackToBuiltInBrightness = activeSettings.fallsBackToBuiltInBrightness
     let continuous = match.continuousDelta != 0
     runOnMain { [weak self] in
       guard let self else { return }
@@ -1466,7 +1476,8 @@ final class TrackpadGestureService: ObservableObject {
         feedbackHUDEnabled: feedbackHUDEnabled,
         hapticFeedbackEnabled: hapticFeedbackEnabled,
         continuous: continuous,
-        continuousTravel: match.continuousTravel
+        continuousTravel: match.continuousTravel,
+        fallsBackToBuiltInBrightness: fallsBackToBuiltInBrightness
       )
     }
   }
@@ -1497,6 +1508,13 @@ final class TrackpadGestureService: ObservableObject {
           queue: .main
         ) { [weak self] _ in
           self?.reconcileAfterActivation()
+        }
+        self.screenParametersObserver = self.notificationCenter.addObserver(
+          forName: NSApplication.didChangeScreenParametersNotification,
+          object: nil,
+          queue: .main
+        ) { [weak self] _ in
+          self?.reconcileAfterScreenChange()
         }
         self.frontmostObserver = self.workspaceNotificationCenter.addObserver(
           forName: NSWorkspace.didActivateApplicationNotification,
@@ -1530,6 +1548,10 @@ final class TrackpadGestureService: ObservableObject {
       if let activationObserver {
         self.notificationCenter.removeObserver(activationObserver)
         self.activationObserver = nil
+      }
+      if let screenParametersObserver {
+        self.notificationCenter.removeObserver(screenParametersObserver)
+        self.screenParametersObserver = nil
       }
       if let frontmostObserver {
         self.workspaceNotificationCenter.removeObserver(frontmostObserver)
@@ -1587,6 +1609,7 @@ final class TrackpadGestureService: ObservableObject {
   }
 
   private func reconcileAfterActivation() {
+    displayEnvironment = .current()
     engineQueue.async { [weak self] in
       guard let self, self.activeSettings.isEnabled else { return }
       self.source.reconcile()
@@ -1594,6 +1617,16 @@ final class TrackpadGestureService: ObservableObject {
     runOnMain { [weak self] in
       self?.clickSuppressor.retry()
       self?.edgeScrollSuppressor.retry()
+    }
+  }
+
+  /// Sidecar connect/disconnect or external display topology changes refresh the live display
+  /// environment and reconcile multitouch devices without disturbing active rules.
+  private func reconcileAfterScreenChange() {
+    displayEnvironment = .current()
+    engineQueue.async { [weak self] in
+      guard let self, self.activeSettings.isEnabled else { return }
+      self.source.reconcile()
     }
   }
 

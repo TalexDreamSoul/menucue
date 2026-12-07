@@ -230,6 +230,44 @@ final class PowerFlowStateTests: XCTestCase {
       .onBattery(dischargeW: 0))
   }
 
+  func testOnBatteryFallsBackToSystemLoadWhenAmperageLagsAtZero() {
+    let battery = status(
+      onAC: false,
+      watts: 0.0,
+      telemetry: PowerTelemetry(adapterRatedWatts: nil, systemInWatts: nil, systemLoadWatts: 36.4)
+    )
+    XCTAssertEqual(PowerFlowState.make(battery: battery), .onBattery(dischargeW: 36.4))
+    XCTAssertEqual(battery.effectiveFlowWatts ?? 0, -36.4, accuracy: 0.001)
+    XCTAssertEqual(battery.formattedFlowWatts, "-36.4 W")
+  }
+
+  func testFormattedFlowWattsAvoidsSignedZero() {
+    let idleAC = status(onAC: true, watts: 0.0)
+    XCTAssertEqual(idleAC.formattedFlowWatts, "0.0 W")
+    let nearZero = status(onAC: true, watts: -0.02)
+    XCTAssertEqual(nearZero.formattedFlowWatts, "0.0 W")
+    let charging = status(onAC: true, watts: 18.2)
+    XCTAssertEqual(charging.formattedFlowWatts, "+18.2 W")
+  }
+
+  func testReconcileIsOnACUsesHardwareExternalConnectedWhenIOPSLags() {
+    XCTAssertEqual(
+      SystemPowerDiagnosticsProbe.reconcileIsOnAC(
+        iopsOnAC: false, externalConnected: true, systemInWatts: 48.6),
+      true
+    )
+    XCTAssertEqual(
+      SystemPowerDiagnosticsProbe.reconcileIsOnAC(
+        iopsOnAC: false, externalConnected: false, systemInWatts: 0),
+      false
+    )
+    XCTAssertEqual(
+      SystemPowerDiagnosticsProbe.reconcileIsOnAC(
+        iopsOnAC: nil, externalConnected: true, systemInWatts: nil),
+      true
+    )
+  }
+
   func testMissingDataFallsBackToTheFlatCardLayout() {
     // On AC with no telemetry at all: Intel Macs, parse failure.
     XCTAssertNil(PowerFlowState.make(battery: status(onAC: true, watts: 5.0)))

@@ -88,6 +88,7 @@ struct TrackpadSettingsView: View {
     case .feedback:
       VStack(alignment: .leading, spacing: SettingsMetrics.cardSpacing) {
         feedbackCard
+        continuityMultiDisplayCard
         gestureParametersCard
       }
     case .diagnostics:
@@ -117,18 +118,54 @@ struct TrackpadSettingsView: View {
           switch service.inputOwnership {
           case .local:
             EmptyView()
-          case .mirroredDisplay:
+          case .universalControlRemote:
             ownershipPauseRow(
               desc: L10n.string(
-                "AirPlay display mirroring is active. MenuCue pauses local gesture automation so system input remains pass-through."
+                "Universal Control is steering another Mac or iPad. MenuCue pauses local gesture automation so your trackpad stays pass-through."
               )
             )
+          case .mirroredDisplay:
+            if settings.pausesOnMirroredDisplay {
+              ownershipPauseRow(
+                desc: L10n.string(
+                  "Display mirroring is active. MenuCue pauses local gesture automation while Pause on mirrored displays is enabled."
+                )
+              )
+            }
           case .remoteOrUnknown:
             ownershipPauseRow(
               desc: L10n.string(
                 "The pointer is outside this Mac's displays. MenuCue pauses local gesture automation so cross-Mac input is not captured here."
               )
             )
+          }
+
+          SettingsStackedRow(
+            L10n.string("Displays & Continuity"),
+            desc: L10n.string("Live detection for connected monitors, Sidecar iPad displays, and Universal Control.")
+          ) {
+            HStack(spacing: 8) {
+              SettingsChip(
+                L10n.format("%d displays", max(1, service.displayEnvironment.activeDisplayCount)),
+                systemImage: "display"
+              )
+              if service.displayEnvironment.hasSidecarDisplay {
+                SettingsChip(
+                  L10n.string("Sidecar Active"),
+                  systemImage: "ipad.landscape",
+                  tint: .teal,
+                  prominent: true
+                )
+              }
+              if service.displayEnvironment.isUniversalControlRunning {
+                let remote = service.inputOwnership == .universalControlRemote
+                SettingsChip(
+                  remote ? L10n.string("Universal Control · Remote") : L10n.string("Universal Control · Local"),
+                  systemImage: "laptopcomputer.and.ipad",
+                  tint: remote ? .orange : .green
+                )
+              }
+            }
           }
         }
       }
@@ -357,27 +394,67 @@ struct TrackpadSettingsView: View {
 
           SettingsRowToggle(
             L10n.string("Feedback HUD"),
-            desc: L10n.string("Shows a brief 236 × 64 hint near the bottom of the screen."),
+            desc: L10n.string("Shows a sleek frosted capsule near the bottom of the active screen."),
             isOn: settingBinding(\.feedbackHUDEnabled)
           )
 
-          SettingsRow(
-            L10n.string("HUD Preview"),
-            desc: L10n.string(
-              "Shown near the bottom of the screen for 1.6 seconds, then faded out over 0.18 seconds. Duration and position are not configurable."
-            )
-          ) {
-            Button(L10n.string("Preview Feedback")) {
-              TrackpadFeedbackHUD.shared.show(
-                L10n.format("Volume %d%%", 50),
-                isFailure: false,
-                level: 0.5,
-                symbolName: "speaker.wave.2.fill"
+          if settings.feedbackHUDEnabled {
+            SettingsRow(
+              L10n.string("HUD Preview"),
+              desc: L10n.string(
+                "Displays a live preview of the redesigned floating level and notice HUD on this display."
               )
+            ) {
+              HStack(spacing: 8) {
+                Button(L10n.string("Preview Feedback")) {
+                  TrackpadFeedbackHUD.shared.show(
+                    L10n.format("Brightness %d%%", 76),
+                    isFailure: false,
+                    level: 0.76,
+                    symbolName: "sun.max.fill"
+                  )
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+              }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
           }
+        }
+      }
+    )
+  }
+
+  private var continuityMultiDisplayCard: some View {
+    SettingsCard(
+      L10n.string("Universal Control & Sidecar"),
+      desc: L10n.string(
+        "Adapts local trackpad gestures when crossing between Macs or iPads via Universal Control or extending onto Sidecar."
+      ),
+      content: {
+        SettingsRows {
+          SettingsRowToggle(
+            L10n.string("Pause gestures during Universal Control"),
+            desc: L10n.string(
+              "Detects macOS Universal Control HID redirection and suspends local host gestures while your pointer controls another Mac or iPad."
+            ),
+            isOn: settingBinding(\.pausesDuringUniversalControl)
+          )
+
+          SettingsRowToggle(
+            L10n.string("Fallback brightness to built-in display"),
+            desc: L10n.string(
+              "When the pointer sits on a Sidecar iPad or an external monitor without native brightness control, adjust this Mac's built-in display instead of failing."
+            ),
+            isOn: settingBinding(\.fallsBackToBuiltInBrightness)
+          )
+
+          SettingsRowToggle(
+            L10n.string("Pause gestures on mirrored displays"),
+            desc: L10n.string(
+              "Off by default so Sidecar Mirroring and mirrored monitors keep local trackpad gestures working."
+            ),
+            isOn: settingBinding(\.pausesOnMirroredDisplay)
+          )
         }
       }
     )
