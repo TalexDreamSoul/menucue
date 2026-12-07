@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import IOKit.ps
 
 final class PowerDiagnosticsService: ObservableObject {
   @Published private(set) var snapshot = PowerDiagnosticsSnapshot()
@@ -23,8 +24,13 @@ final class PowerDiagnosticsService: ObservableObject {
   private let wakeRefreshDelay: TimeInterval
   private let queue = DispatchQueue(
     label: "com.tagzxia.app.menucue.power-diagnostics", qos: .utility)
+  /// Dedicated lightweight queue for ~0.3 ms IOKit/SMC battery telemetry so live power flow
+  /// updates immediately and is never starved behind a 5–12 s `pmset -g log` scan.
+  private let batteryQueue = DispatchQueue(
+    label: "com.tagzxia.app.menucue.power-battery", qos: .userInitiated)
   private var wakeObserver: NSObjectProtocol?
   private var sleepObserver: NSObjectProtocol?
+  private var powerSourceRunLoopSource: CFRunLoopSource?
   private var darkWakeHistoryHandler: (([WakeEvent]) -> Void)?
   private var systemSleepHandler: (() -> Void)?
   private var systemWakeHandler: (() -> Void)?
@@ -51,7 +57,7 @@ final class PowerDiagnosticsService: ObservableObject {
     probe: PowerDiagnosticsProbing = SystemPowerDiagnosticsProbe(),
     historyStore: WakeHistoryStore = .applicationStore(),
     notificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
-    batteryRefreshInterval: TimeInterval = 5,
+    batteryRefreshInterval: TimeInterval = 2,
     wakeRefreshDelay: TimeInterval = 1
   ) {
     self.probe = probe
@@ -198,6 +204,7 @@ final class PowerDiagnosticsService: ObservableObject {
 
   deinit {
     batteryTimer?.invalidate()
+    stopObservingPowerSourceChanges()
     if let wakeObserver { notificationCenter.removeObserver(wakeObserver) }
     if let sleepObserver { notificationCenter.removeObserver(sleepObserver) }
   }
@@ -206,8 +213,9 @@ final class PowerDiagnosticsService: ObservableObject {
     activationCount += 1
     guard activationCount == 1 else { return }
     updateWakeObservers()
-    refresh()
+    startObservingPowerSourceChanges()
     refreshBattery()
+    refresh()
     let timer = Timer(timeInterval: batteryRefreshInterval, repeats: true) { [weak self] _ in
       self?.refreshBattery()
     }
@@ -221,9 +229,31 @@ final class PowerDiagnosticsService: ObservableObject {
     batteryGeneration += 1
     batteryTimer?.invalidate()
     batteryTimer = nil
+    stopObservingPowerSourceChanges()
     batteryRefreshPending = false
     batteryRefreshInFlight = false
     updateWakeObservers()
+  }
+
+  /// Subscribes to macOS `IOPSNotificationCreateRunLoopSource` only while retained so unplugging
+  /// or replugging the charger refreshes the Battery Flow diagram within milliseconds with zero
+  /// idle overhead when the popover is closed.
+  private func startObservingPowerSourceChanges() {
+    guard powerSourceRunLoopSource == nil else { return }
+    let context = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+    guard let source = IOPSNotificationCreateRunLoopSource({ context in
+      guard let context else { return }
+      let service = Unmanaged<PowerDiagnosticsService>.fromOpaque(context).takeUnretainedValue()
+      service.refreshBattery()
+    }, context)?.takeRetainedValue() else { return }
+    powerSourceRunLoopSource = source
+    CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+  }
+
+  private func stopObservingPowerSourceChanges() {
+    guard let source = powerSourceRunLoopSource else { return }
+    CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+    powerSourceRunLoopSource = nil
   }
 
   func refresh() {
@@ -330,7 +360,7 @@ final class PowerDiagnosticsService: ObservableObject {
     batteryRefreshInFlight = true
     batteryRefreshPending = false
     let requestGeneration = batteryGeneration
-    queue.async { [weak self] in
+    batteryQueue.async { [weak self] in
       guard let self else { return }
       do {
         let battery = try self.probe.batteryStatus()

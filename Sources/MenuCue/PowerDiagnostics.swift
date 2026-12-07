@@ -95,11 +95,21 @@ struct PowerTelemetry: Equatable, Codable {
   var healthPercent: Int? = nil
   /// `ChargerData.NotChargingReason` bitmask (e.g. `0x01000000` when native/SMC charge limit holds).
   var notChargingReason: Int? = nil
+  /// Real-time total system power (`PSTR`) in watts from AppleSMC — stays live immediately
+  /// after unplugging even while `InstantAmperage` and `PowerTelemetryData.SystemLoad` report 0.
+  var smcSystemPowerWatts: Double? = nil
 
   /// True when macOS or SMC is actively holding charge below 100% while on AC.
   var isSystemChargeHoldActive: Bool {
     guard let reason = notChargingReason else { return false }
     return reason != 0
+  }
+
+  /// Best live system load in watts across `PowerTelemetryData.SystemLoad` and SMC `PSTR`.
+  var liveSystemLoadWatts: Double? {
+    if let load = systemLoadWatts, load > 0.5 { return load }
+    if let smc = smcSystemPowerWatts, smc > 0.5 { return smc }
+    return systemLoadWatts
   }
 }
 
@@ -117,25 +127,33 @@ enum PowerFlowState: Equatable {
   /// deliberately unused because its sign semantics are unverified. The ±0.5 W band
   /// keeps trickle noise from flapping the layout between states.
   static func make(battery: BatteryStatus) -> PowerFlowState? {
-    guard let isOnAC = battery.isOnAC, let flow = battery.flow else { return nil }
+    guard let isOnAC = battery.isOnAC else { return nil }
     if !isOnAC {
-      // Apple Silicon SMC updates `InstantAmperage` on a slower cadence than `SystemLoad`,
-      // so right after unplugging or during a brief USB-C PD renegotiation `flow.watts` can
-      // report 0.0 W even while the system is drawing real power. Fall back to `SystemLoad`
-      // whenever amperage is inside the zero band so we never render an absurd "0.0 W -> 0W" card.
+      guard let flow = battery.flow else {
+        if let liveLoad = battery.telemetry?.liveSystemLoadWatts, liveLoad > 0.5 {
+          return .onBattery(dischargeW: liveLoad)
+        }
+        return nil
+      }
+      // Right after unplugging (or during brief discharge switches), Apple Silicon SMC keeps
+      // `InstantAmperage` at 0 mA for 15–30s and drops `PowerTelemetryData.SystemLoad` to 0.
+      // Fall back to live SMC `PSTR` (`smcSystemPowerWatts`) / `SystemLoad` so we immediately
+      // show real battery draw instead of an empty "0.0 W / Idle" card.
       let measuredDischarge = flow.watts < -0.05 ? -flow.watts : 0
       if measuredDischarge > 0.05 {
         return .onBattery(dischargeW: measuredDischarge)
       }
-      if let systemLoad = battery.telemetry?.systemLoadWatts, systemLoad > 0.5 {
-        return .onBattery(dischargeW: systemLoad)
+      if let liveLoad = battery.telemetry?.liveSystemLoadWatts, liveLoad > 0.5 {
+        return .onBattery(dischargeW: liveLoad)
       }
       return .onBattery(dischargeW: 0)
     }
-    guard let telemetry = battery.telemetry, let systemLoad = telemetry.systemLoadWatts
+    guard let flow = battery.flow,
+      let telemetry = battery.telemetry,
+      let systemLoad = telemetry.liveSystemLoadWatts
     else { return nil }
     let rated = telemetry.adapterRatedWatts
-    let systemIn = telemetry.systemInWatts
+    let systemIn = telemetry.systemInWatts.flatMap { $0 > 0.5 ? $0 : nil }
     if flow.watts > 0.5 {
       return .charging(
         adapterW: systemIn ?? (systemLoad + flow.watts),
@@ -156,16 +174,18 @@ enum PowerFlowState: Equatable {
 }
 
 extension BatteryStatus {
-  /// Signed battery flow wattage for header readouts. Uses the SMC `SystemLoad` fallback when
-  /// running on battery while `InstantAmperage` still lags at 0 mA.
+  /// Signed battery flow wattage for header readouts. Uses live SMC `PSTR` / `SystemLoad`
+  /// when running on battery while `InstantAmperage` still lags at 0 mA.
   var effectiveFlowWatts: Double? {
-    guard let flow else { return nil }
-    if isOnAC == false, flow.watts >= -0.05,
-       let systemLoad = telemetry?.systemLoadWatts, systemLoad > 0.5
-    {
-      return -systemLoad
+    if isOnAC == false {
+      if let flow, flow.watts < -0.05 {
+        return flow.watts
+      }
+      if let liveLoad = telemetry?.liveSystemLoadWatts, liveLoad > 0.5 {
+        return -liveLoad
+      }
     }
-    return flow.watts
+    return flow?.watts
   }
 
   /// Formatted battery flow readout that avoids misleading signed zero (`+0.0 W` / `-0.0 W`).

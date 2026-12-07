@@ -31,11 +31,38 @@ final class SystemSensorReader: SystemSensorReading {
     sharedBatteryReader.readBatteryTemperature()
   }
 
+  /// Reads real-time total system power draw (`PSTR`) in watts directly via AppleSMC.
+  /// Unlike `AppleSmartBattery.InstantAmperage` and `PowerTelemetryData.SystemLoad`, `PSTR`
+  /// updates at ~1 Hz continuously on both AC and battery power, including immediately after
+  /// unplugging the charger.
+  static func readSystemTotalPowerWatts() -> Double? {
+    sharedBatteryReader.readSystemTotalPower()
+  }
+
+  /// Reads real-time DC-in wall adapter power (`PDTR`) in watts directly via AppleSMC.
+  static func readAdapterInputPowerWatts() -> Double? {
+    sharedBatteryReader.readAdapterInputPower()
+  }
+
   func readBatteryTemperature() -> Double? {
     for key in ["TB0T", "TB1T", "TB2T"] {
       if let value = smc.readValue(key: key), (5...85).contains(value) {
         return value
       }
+    }
+    return nil
+  }
+
+  func readSystemTotalPower() -> Double? {
+    if let value = smc.readValue(key: "PSTR"), value.isFinite, (0.5...300).contains(value) {
+      return value
+    }
+    return nil
+  }
+
+  func readAdapterInputPower() -> Double? {
+    if let value = smc.readValue(key: "PDTR"), value.isFinite, (0...300).contains(value) {
+      return value
     }
     return nil
   }

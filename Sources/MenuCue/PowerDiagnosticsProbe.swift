@@ -398,10 +398,26 @@ struct SystemPowerDiagnosticsProbe: PowerDiagnosticsProbing {
         flow = registry.flatMap { try? PowerDiagnosticsParser.parseBatteryRegistry($0.standardOutput) }
         telemetry = registry.flatMap { PowerDiagnosticsParser.parsePowerTelemetry($0.standardOutput) }
       }
+      let smcSystemPower = SystemSensorReader.readSystemTotalPowerWatts()
+      let smcAdapterPower = SystemSensorReader.readAdapterInputPowerWatts()
+      if let smcSystemPower {
+        if telemetry == nil {
+          telemetry = PowerTelemetry(smcSystemPowerWatts: smcSystemPower)
+        } else {
+          telemetry?.smcSystemPowerWatts = smcSystemPower
+        }
+      }
+      if let smcAdapterPower, smcAdapterPower > 0.5, (telemetry?.systemInWatts ?? 0) <= 0.5 {
+        if telemetry == nil {
+          telemetry = PowerTelemetry(systemInWatts: smcAdapterPower)
+        } else {
+          telemetry?.systemInWatts = smcAdapterPower
+        }
+      }
       let onAC = Self.reconcileIsOnAC(
         iopsOnAC: iopsOnAC,
         externalConnected: externalConnected,
-        systemInWatts: telemetry?.systemInWatts
+        systemInWatts: telemetry?.systemInWatts ?? smcAdapterPower
       )
       if let smcTemp = SystemSensorReader.readBatteryTemperatureCelsius() {
         if telemetry == nil {

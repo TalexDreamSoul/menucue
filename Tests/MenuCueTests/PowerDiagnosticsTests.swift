@@ -241,6 +241,22 @@ final class PowerFlowStateTests: XCTestCase {
     XCTAssertEqual(battery.formattedFlowWatts, "-36.4 W")
   }
 
+  func testOnBatteryFallsBackToSMCPSTRWhenBothAmperageAndSystemLoadReportZero() {
+    let battery = status(
+      onAC: false,
+      watts: 0.0,
+      telemetry: PowerTelemetry(
+        adapterRatedWatts: nil,
+        systemInWatts: 0.0,
+        systemLoadWatts: 0.0,
+        smcSystemPowerWatts: 37.8
+      )
+    )
+    XCTAssertEqual(PowerFlowState.make(battery: battery), .onBattery(dischargeW: 37.8))
+    XCTAssertEqual(battery.effectiveFlowWatts ?? 0, -37.8, accuracy: 0.001)
+    XCTAssertEqual(battery.formattedFlowWatts, "-37.8 W")
+  }
+
   func testFormattedFlowWattsAvoidsSignedZero() {
     let idleAC = status(onAC: true, watts: 0.0)
     XCTAssertEqual(idleAC.formattedFlowWatts, "0.0 W")
